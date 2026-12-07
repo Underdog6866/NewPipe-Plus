@@ -14,6 +14,8 @@ import org.schabi.newpipe.DownloaderImpl
 import org.schabi.newpipe.account.AccountManager
 import org.schabi.newpipe.extractor.Image
 import org.schabi.newpipe.extractor.ServiceList
+import org.schabi.newpipe.extractor.services.youtube.extractors.YoutubeStreamInfoItemExtractor
+import org.schabi.newpipe.extractor.stream.ContentAvailability
 import org.schabi.newpipe.extractor.stream.StreamInfo
 import org.schabi.newpipe.extractor.stream.StreamInfoItem
 import org.schabi.newpipe.extractor.stream.StreamType
@@ -136,14 +138,18 @@ object YoutubeAuthenticatedExtractor {
         }.subscribeOn(Schedulers.io())
     }
 
+    data class HomeFeedResult(
+        val items: List<StreamInfoItem>,
+        val continuationToken: String?
+    )
+
     /**
-     * Fetches the personalized home feed for the authenticated user.
-     *
-     * @return a Single that emits a list of [StreamInfoItem].
+     * Fetches the personalized home feed for the user, with optional continuation token for infinite scrolling.
      */
     @JvmStatic
-    fun getHomeFeed(): Single<List<StreamInfoItem>> {
-        return fetchBrowseFeed("FEwhat_to_watch")
+    @JvmOverloads
+    fun getHomeFeed(continuationToken: String? = null): Single<HomeFeedResult> {
+        return fetchBrowseFeed("FEwhat_to_watch", continuationToken)
     }
 
     /**
@@ -153,7 +159,7 @@ object YoutubeAuthenticatedExtractor {
      */
     @JvmStatic
     fun getSubscriptions(): Single<List<StreamInfoItem>> {
-        return fetchBrowseFeed("FEsubscriptions")
+        return fetchBrowseFeed("FEsubscriptions").map { it.items }
     }
 
     /**
@@ -163,7 +169,7 @@ object YoutubeAuthenticatedExtractor {
      */
     @JvmStatic
     fun getWatchHistory(): Single<List<StreamInfoItem>> {
-        return fetchBrowseFeed("FEhistory")
+        return fetchBrowseFeed("FEhistory").map { it.items }
     }
 
     /**
@@ -225,14 +231,14 @@ object YoutubeAuthenticatedExtractor {
         }.subscribeOn(Schedulers.io())
     }
 
-    private fun fetchBrowseFeed(browseId: String): Single<List<StreamInfoItem>> {
+    private fun fetchBrowseFeed(browseId: String, continuationToken: String? = null): Single<HomeFeedResult> {
         return Single.fromCallable {
             val cookies = AccountManager.getInstance().getYoutubeCookies()
-            if (cookies.isNullOrEmpty()) {
+            if (cookies.isNullOrEmpty() && browseId != "FEwhat_to_watch") {
                 throw IllegalStateException("User is not logged in to YouTube")
             }
 
-            val sapisidHash = getSapisidHash(cookies)
+            val sapisidHash = if (!cookies.isNullOrEmpty()) getSapisidHash(cookies) else null
             val url = "$INNERTUBE_URL/browse?key=$API_KEY"
 
             val bodyJson = JSONObject().apply {
@@ -250,20 +256,26 @@ object YoutubeAuthenticatedExtractor {
                         )
                     }
                 )
-                put("browseId", browseId)
+                if (!continuationToken.isNullOrEmpty()) {
+                    put("continuation", continuationToken)
+                } else {
+                    put("browseId", browseId)
+                }
             }
 
             val reqBuilder = Request.Builder()
                 .url(url)
                 .post(bodyJson.toString().toRequestBody(MEDIA_TYPE_JSON))
                 .addHeader("User-Agent", DownloaderImpl.USER_AGENT)
-                .addHeader("Cookie", cookies)
                 .addHeader("Origin", YOUTUBE_BASE_URL)
                 .addHeader("X-Origin", YOUTUBE_BASE_URL)
                 .addHeader("Referer", "$YOUTUBE_BASE_URL/")
                 .addHeader("X-Youtube-Client-Name", "1")
                 .addHeader("X-Youtube-Client-Version", "2.20240101.00.00")
 
+            if (!cookies.isNullOrEmpty()) {
+                reqBuilder.addHeader("Cookie", cookies)
+            }
             if (!sapisidHash.isNullOrEmpty()) {
                 reqBuilder.addHeader("Authorization", sapisidHash)
             }
@@ -284,8 +296,50 @@ object YoutubeAuthenticatedExtractor {
             val items = mutableListOf<StreamInfoItem>()
             parseVideoItemsRecursively(json, items)
 
-            items.distinctBy { it.url }
+            val distinctItems = items.distinctBy { it.url }
+            val continuation = extractContinuationToken(json)
+
+            HomeFeedResult(distinctItems, continuation)
         }.subscribeOn(Schedulers.io())
+    }
+
+    private fun extractContinuationToken(node: Any): String? {
+        when (node) {
+            is JSONObject -> {
+                if (node.has("continuationItemRenderer")) {
+                    val renderer = node.optJSONObject("continuationItemRenderer")
+                    val token = renderer?.optJSONObject("continuationEndpoint")
+                        ?.optJSONObject("continuationCommand")
+                        ?.optString("token")
+                        ?.takeIf { it.isNotEmpty() }
+                        ?: renderer?.optJSONObject("nextContinuationData")
+                            ?.optString("continuation")
+                            ?.takeIf { it.isNotEmpty() }
+                    if (!token.isNullOrEmpty()) return token
+                }
+
+                val keys = node.keys()
+                while (keys.hasNext()) {
+                    val key = keys.next()
+                    val child = node.opt(key)
+                    if (child != null) {
+                        val token = extractContinuationToken(child)
+                        if (!token.isNullOrEmpty()) return token
+                    }
+                }
+            }
+
+            is JSONArray -> {
+                for (i in 0 until node.length()) {
+                    val child = node.opt(i)
+                    if (child != null) {
+                        val token = extractContinuationToken(child)
+                        if (!token.isNullOrEmpty()) return token
+                    }
+                }
+            }
+        }
+        return null
     }
 
     private fun parseVideoItemsRecursively(node: Any, list: MutableList<StreamInfoItem>) {
@@ -300,21 +354,29 @@ object YoutubeAuthenticatedExtractor {
                         "gridVideoRenderer",
                         "historyVideoRenderer",
                         "playlistVideoRenderer",
-                        "videoWithContextRenderer",
-                        "reelItemRenderer" -> {
+                        "videoWithContextRenderer" -> {
                             val videoNode = node.optJSONObject(key)
                             if (videoNode != null) {
-                                parseVideoRenderer(videoNode)?.let { list.add(it) }
+                                parseVideoRenderer(videoNode)?.let { item ->
+                                    if (!item.isShortFormContent && !item.url.contains("/shorts/")) {
+                                        list.add(item)
+                                    }
+                                }
                             }
                         }
 
-                        "lockupViewModel",
-                        "shortsLockupViewModel" -> {
+                        "lockupViewModel" -> {
                             val lockupNode = node.optJSONObject(key)
                             if (lockupNode != null) {
-                                parseLockupViewModel(lockupNode)?.let { list.add(it) }
+                                parseLockupViewModel(lockupNode)?.let { item ->
+                                    if (!item.isShortFormContent && !item.url.contains("/shorts/")) {
+                                        list.add(item)
+                                    }
+                                }
                             }
                         }
+
+                        // Ignore shortsLockupViewModel and reelItemRenderer explicitly for home feed
 
                         else -> {
                             val child = node.opt(key)
@@ -392,6 +454,8 @@ object YoutubeAuthenticatedExtractor {
             ?: json.optJSONObject("headline")
             ?: json.optJSONObject("metadata")?.optJSONObject("lockupMetadataViewModel")?.optJSONObject("title")
             ?: json.optJSONObject("lockupMetadataViewModel")?.optJSONObject("title")
+            ?: json.optJSONObject("overlayMetadata")?.optJSONObject("primaryText")
+            ?: json.optJSONObject("primaryText")
 
         val extracted = parseRunsOrSimpleText(titleObj)
         if (!extracted.isNullOrEmpty()) return extracted
@@ -425,9 +489,14 @@ object YoutubeAuthenticatedExtractor {
                 val lineObj = metadataLines.optJSONObject(i) ?: continue
                 val lineItems = lineObj.optJSONArray("lineItems")
                 if (lineItems != null && lineItems.length() > 0) {
-                    val textObj = lineItems.optJSONObject(0)?.optJSONObject("text")
-                    val name = parseRunsOrSimpleText(textObj)
-                    if (!name.isNullOrEmpty()) return name
+                    for (j in 0 until lineItems.length()) {
+                        val itemObj = lineItems.optJSONObject(j) ?: continue
+                        val textObj = itemObj.optJSONObject("text")
+                        val name = parseRunsOrSimpleText(textObj)
+                        if (!name.isNullOrEmpty() && !name.contains("view") && !name.contains("ago")) {
+                            return name
+                        }
+                    }
                 }
             }
         }
@@ -438,7 +507,36 @@ object YoutubeAuthenticatedExtractor {
     private fun parseVideoRenderer(json: JSONObject): StreamInfoItem? {
         val videoId = json.optString("videoId").takeIf { it.isNotEmpty() }
             ?: json.optJSONObject("navigationEndpoint")?.optJSONObject("watchEndpoint")?.optString("videoId")?.takeIf { it.isNotEmpty() }
-            ?: return null
+
+        try {
+            val nanoJson = com.grack.nanojson.JsonParser.`object`().from(json.toString())
+            val extractor = YoutubeStreamInfoItemExtractor(nanoJson, null)
+            if (extractor.isShortFormContent || extractor.url.contains("/shorts/")) {
+                return null // Ignore Shorts
+            }
+            val item = StreamInfoItem(
+                ServiceList.YouTube.serviceId,
+                extractor.url,
+                extractor.name,
+                extractor.streamType
+            )
+            item.uploaderName = extractor.uploaderName ?: ""
+            item.uploaderUrl = extractor.uploaderUrl ?: ""
+            item.uploaderAvatars = extractor.uploaderAvatars
+            item.thumbnails = extractor.thumbnails
+            item.duration = extractor.duration
+            item.viewCount = extractor.viewCount
+            item.textualUploadDate = extractor.textualUploadDate ?: ""
+            item.isShortFormContent = extractor.isShortFormContent
+            item.contentAvailability = extractor.contentAvailability
+            if (item.name.isNotEmpty() && item.name != "YouTube Video" && item.uploaderName.isNotEmpty()) {
+                return item
+            }
+        } catch (e: Exception) {
+            // Fallback to direct JSON extraction
+        }
+
+        if (videoId.isNullOrEmpty()) return null
 
         val title = extractTitle(json)
         val uploaderName = extractUploaderName(json)
@@ -447,6 +545,7 @@ object YoutubeAuthenticatedExtractor {
         val uploaderObj = json.optJSONObject("longBylineText")
             ?: json.optJSONObject("shortBylineText")
             ?: json.optJSONObject("ownerText")
+            ?: json.optJSONObject("bylineText")
         uploaderObj?.optJSONArray("runs")?.optJSONObject(0)?.optJSONObject("navigationEndpoint")
             ?.optJSONObject("browseEndpoint")?.let { browseEp ->
                 val canonical = browseEp.optString("canonicalBaseUrl")
@@ -457,6 +556,24 @@ object YoutubeAuthenticatedExtractor {
                     else -> ""
                 }
             }
+
+        val uploaderAvatars = mutableListOf<Image>()
+        val channelThumbnail = json.optJSONObject("channelThumbnailSupportedRenderers")
+            ?.optJSONObject("channelThumbnailWithLinkRenderer")
+            ?.optJSONObject("thumbnail")
+            ?.optJSONArray("thumbnails")
+            ?: json.optJSONObject("owner")?.optJSONObject("videoOwnerRenderer")?.optJSONObject("thumbnail")?.optJSONArray("thumbnails")
+            ?: json.optJSONObject("avatar")?.optJSONArray("thumbnails")
+        if (channelThumbnail != null) {
+            for (i in 0 until channelThumbnail.length()) {
+                val obj = channelThumbnail.optJSONObject(i) ?: continue
+                var url = obj.optString("url")
+                if (url.startsWith("//")) url = "https:$url"
+                val w = obj.optInt("width", 48)
+                val h = obj.optInt("height", 48)
+                uploaderAvatars.add(Image(url, h, w, Image.ResolutionLevel.MEDIUM))
+            }
+        }
 
         val thumbnails = extractThumbnails(json, videoId)
 
@@ -469,6 +586,21 @@ object YoutubeAuthenticatedExtractor {
             val secStr = json.optString("lengthSeconds")
             if (secStr.isNotEmpty()) {
                 durationSeconds = secStr.toLongOrNull() ?: 0L
+            }
+        }
+        if (durationSeconds <= 0) {
+            json.optJSONArray("thumbnailOverlays")?.let { overlays ->
+                for (i in 0 until overlays.length()) {
+                    val overlayObj = overlays.optJSONObject(i) ?: continue
+                    val timeStatusRenderer = overlayObj.optJSONObject("thumbnailOverlayTimeStatusRenderer")
+                    if (timeStatusRenderer != null) {
+                        val text = parseRunsOrSimpleText(timeStatusRenderer.optJSONObject("text")) ?: ""
+                        if (text.isNotEmpty() && !text.lowercase().contains("live")) {
+                            durationSeconds = parseDurationToSeconds(text)
+                            if (durationSeconds > 0) break
+                        }
+                    }
+                }
             }
         }
 
@@ -485,6 +617,24 @@ object YoutubeAuthenticatedExtractor {
             json.has("upcomingEventData")
         val streamType = if (isLive) StreamType.LIVE_STREAM else StreamType.VIDEO_STREAM
 
+        var isMembersOnly = false
+        val badgesObj = json.optJSONArray("badges")
+        if (badgesObj != null) {
+            for (i in 0 until badgesObj.length()) {
+                val badge = badgesObj.optJSONObject(i) ?: continue
+                val badgeRenderer = badge.optJSONObject("metadataBadgeRenderer")
+                val style = badgeRenderer?.optString("style") ?: badge.optString("style")
+                val label = badgeRenderer?.optString("label")?.ifEmpty { parseRunsOrSimpleText(badgeRenderer.optJSONObject("text")) ?: "" } ?: ""
+                if (style.contains("MEMBERS_ONLY") || label.lowercase().contains("members only")) {
+                    isMembersOnly = true
+                    break
+                }
+            }
+        }
+        if (!isMembersOnly && json.toString().contains("MEMBERS_ONLY")) {
+            isMembersOnly = true
+        }
+
         val item = StreamInfoItem(
             ServiceList.YouTube.serviceId,
             "$YOUTUBE_BASE_URL/watch?v=$videoId",
@@ -493,10 +643,15 @@ object YoutubeAuthenticatedExtractor {
         )
         item.uploaderName = uploaderName
         item.uploaderUrl = uploaderUrl
+        item.uploaderAvatars = uploaderAvatars
         item.thumbnails = thumbnails
         item.duration = durationSeconds
         item.viewCount = viewCount
         item.textualUploadDate = uploadDateText
+
+        if (isMembersOnly) {
+            item.contentAvailability = ContentAvailability.MEMBERSHIP
+        }
 
         return item
     }
@@ -510,11 +665,184 @@ object YoutubeAuthenticatedExtractor {
                 ?.optJSONObject("watchEndpoint")
                 ?.optString("videoId")
                 ?.takeIf { it.isNotEmpty() }
+            ?: json.optJSONObject("onTap")
+                ?.optJSONObject("innertubeCommand")
+                ?.optJSONObject("watchEndpoint")
+                ?.optString("videoId")
+                ?.takeIf { it.isNotEmpty() }
+            ?: json.optJSONObject("rendererContext")
+                ?.optJSONObject("commandContext")
+                ?.optJSONObject("onTap")
+                ?.optJSONObject("innertubeCommand")
+                ?.optJSONObject("reelWatchEndpoint")
+                ?.optString("videoId")
+                ?.takeIf { it.isNotEmpty() }
+
+        val contentType = json.optString("contentType")
+        if (contentType == "LOCKUP_CONTENT_TYPE_SHORTS") {
+            return null // Ignore Shorts
+        }
+
+        try {
+            val nanoJson = com.grack.nanojson.JsonParser.`object`().from(json.toString())
+            val extractor = YoutubeStreamInfoItemExtractor(nanoJson, null)
+            if (extractor.isShortFormContent || extractor.url.contains("/shorts/")) {
+                return null // Ignore Shorts
+            }
+            val item = StreamInfoItem(
+                ServiceList.YouTube.serviceId,
+                extractor.url,
+                extractor.name,
+                extractor.streamType
+            )
+            item.uploaderName = extractor.uploaderName ?: ""
+            item.uploaderUrl = extractor.uploaderUrl ?: ""
+            item.uploaderAvatars = extractor.uploaderAvatars
+            item.thumbnails = extractor.thumbnails
+            item.duration = extractor.duration
+            item.viewCount = extractor.viewCount
+            item.textualUploadDate = extractor.textualUploadDate ?: ""
+            item.isShortFormContent = extractor.isShortFormContent
+            item.contentAvailability = extractor.contentAvailability
+            if (item.name.isNotEmpty() && item.name != "YouTube Video" && item.uploaderName.isNotEmpty()) {
+                return item
+            }
+        } catch (e: Exception) {
+            // Fallback to direct JSON extraction
+        }
+
+        if (contentId.isNullOrEmpty()) return null
+
+        val title = extractTitle(json)
+        val thumbnails = extractThumbnails(json, contentId)
+
+        var uploaderName = extractUploaderName(json)
+        var uploaderUrl = ""
+        var viewCount = -1L
+        var uploadDateText = ""
+
+        val metadataObj = json.optJSONObject("metadata")?.optJSONObject("lockupMetadataViewModel")
+            ?: json.optJSONObject("lockupMetadataViewModel")
+            ?: json.optJSONObject("metadata")
+            ?: json.optJSONObject("lockupMetadata")
+        val metadataLines = metadataObj?.optJSONArray("metadataLines")
+        if (metadataLines != null && metadataLines.length() > 0) {
+            for (i in 0 until metadataLines.length()) {
+                val lineObj = metadataLines.optJSONObject(i) ?: continue
+                val lineItems = lineObj.optJSONArray("lineItems") ?: continue
+                for (j in 0 until lineItems.length()) {
+                    val itemObj = lineItems.optJSONObject(j) ?: continue
+                    val textObj = itemObj.optJSONObject("text")
+                    val textStr = parseRunsOrSimpleText(textObj) ?: continue
+
+                    itemObj.optJSONObject("navigationEndpoint")?.optJSONObject("browseEndpoint")?.let { browseEp ->
+                        val canonical = browseEp.optString("canonicalBaseUrl")
+                        val browseId = browseEp.optString("browseId")
+                        if (uploaderUrl.isEmpty()) {
+                            uploaderUrl = when {
+                                canonical.isNotEmpty() -> "$YOUTUBE_BASE_URL$canonical"
+                                browseId.isNotEmpty() -> "$YOUTUBE_BASE_URL/channel/$browseId"
+                                else -> ""
+                            }
+                        }
+                    }
+
+                    if (textStr.contains("view") || textStr.contains("views") || textStr.contains("watching")) {
+                        viewCount = parseViewCount(textStr)
+                    } else if (textStr.contains("ago") || textStr.contains("Streamed") || textStr.contains("Premiered")) {
+                        uploadDateText = textStr
+                    } else if (uploaderName.isEmpty() && !textStr.contains("subscribers")) {
+                        uploaderName = textStr
+                    }
+                }
+            }
+        }
+
+        var durationSeconds = 0L
+        var isLive = false
+        var isMembersOnly = false
+
+        if (contentType == "LOCKUP_CONTENT_TYPE_LIVE") {
+            isLive = true
+        }
+
+        val jsonStr = json.toString()
+        if (jsonStr.contains("MEMBERS_ONLY") || jsonStr.lowercase().contains("members only")) {
+            isMembersOnly = true
+        }
+
+        val overlays = json.optJSONArray("overlays")
+            ?: json.optJSONObject("contentImage")?.optJSONObject("thumbnailViewModel")?.optJSONArray("overlays")
+        if (overlays != null && overlays.length() > 0) {
+            for (i in 0 until overlays.length()) {
+                val overlayObj = overlays.optJSONObject(i) ?: continue
+                val timeStatusRenderer = overlayObj.optJSONObject("thumbnailOverlayTimeStatusRenderer")
+                    ?: overlayObj.optJSONObject("timeStatusViewModel")
+                if (timeStatusRenderer != null) {
+                    val style = timeStatusRenderer.optString("style")
+                    val text = parseRunsOrSimpleText(timeStatusRenderer.optJSONObject("text"))
+                        ?: timeStatusRenderer.optString("text")
+                    if (style.lowercase().contains("live") || text.lowercase().contains("live")) {
+                        isLive = true
+                    } else if (text.isNotEmpty()) {
+                        durationSeconds = parseDurationToSeconds(text)
+                    }
+                }
+
+                val badgeViewModel = overlayObj.optJSONObject("lockupBadgeViewModel")
+                    ?: overlayObj.optJSONObject("badgeViewModel")
+                if (badgeViewModel != null) {
+                    val label = badgeViewModel.optString("label")
+                        .ifEmpty { parseRunsOrSimpleText(badgeViewModel.optJSONObject("text")) ?: "" }
+                    if (label.lowercase().contains("live")) {
+                        isLive = true
+                    }
+                    if (label.lowercase().contains("members only")) {
+                        isMembersOnly = true
+                    }
+                }
+            }
+        }
+
+        val streamType = if (isLive) StreamType.LIVE_STREAM else StreamType.VIDEO_STREAM
+
+        val item = StreamInfoItem(
+            ServiceList.YouTube.serviceId,
+            "$YOUTUBE_BASE_URL/watch?v=$contentId",
+            title,
+            streamType
+        )
+        item.uploaderName = uploaderName
+        item.uploaderUrl = uploaderUrl
+        item.thumbnails = thumbnails
+        item.duration = durationSeconds
+        item.viewCount = viewCount
+        item.textualUploadDate = uploadDateText
+
+        if (isMembersOnly) {
+            item.contentAvailability = ContentAvailability.MEMBERSHIP
+        }
+
+        return item
+    }
+
+    private fun parseShortsLockupViewModel(json: JSONObject): StreamInfoItem? {
+        val contentId = json.optString("contentId").takeIf { it.isNotEmpty() }
+            ?: json.optString("entityId").takeIf { it.isNotEmpty() }
+            ?: json.optJSONObject("onTap")?.optJSONObject("innertubeCommand")?.optJSONObject("reelWatchEndpoint")?.optString("videoId")?.takeIf { it.isNotEmpty() }
+            ?: json.optJSONObject("rendererContext")?.optJSONObject("commandContext")?.optJSONObject("onTap")?.optJSONObject("innertubeCommand")?.optJSONObject("reelWatchEndpoint")?.optString("videoId")?.takeIf { it.isNotEmpty() }
             ?: return null
 
         val title = extractTitle(json)
         val uploaderName = extractUploaderName(json)
         val thumbnails = extractThumbnails(json, contentId)
+
+        var viewCount = -1L
+        val secondaryText = json.optJSONObject("overlayMetadata")?.optJSONObject("secondaryText")
+        val viewText = parseRunsOrSimpleText(secondaryText)
+        if (!viewText.isNullOrEmpty()) {
+            viewCount = parseViewCount(viewText)
+        }
 
         val item = StreamInfoItem(
             ServiceList.YouTube.serviceId,
@@ -524,6 +852,37 @@ object YoutubeAuthenticatedExtractor {
         )
         item.uploaderName = uploaderName
         item.thumbnails = thumbnails
+        item.viewCount = viewCount
+        item.isShortFormContent = true
+
+        return item
+    }
+
+    private fun parseReelItemRenderer(json: JSONObject): StreamInfoItem? {
+        val videoId = json.optString("videoId").takeIf { it.isNotEmpty() }
+            ?: json.optJSONObject("navigationEndpoint")?.optJSONObject("reelWatchEndpoint")?.optString("videoId")?.takeIf { it.isNotEmpty() }
+            ?: return null
+
+        val title = extractTitle(json)
+        val uploaderName = extractUploaderName(json)
+        val thumbnails = extractThumbnails(json, videoId)
+
+        var viewCount = -1L
+        val viewText = parseRunsOrSimpleText(json.optJSONObject("viewCountText"))
+        if (!viewText.isNullOrEmpty()) {
+            viewCount = parseViewCount(viewText)
+        }
+
+        val item = StreamInfoItem(
+            ServiceList.YouTube.serviceId,
+            "$YOUTUBE_BASE_URL/watch?v=$videoId",
+            title,
+            StreamType.VIDEO_STREAM
+        )
+        item.uploaderName = uploaderName
+        item.thumbnails = thumbnails
+        item.viewCount = viewCount
+        item.isShortFormContent = true
 
         return item
     }
@@ -553,12 +912,13 @@ object YoutubeAuthenticatedExtractor {
     }
 
     private fun parseDurationToSeconds(text: String): Long {
-        val parts = text.split(":").map { it.trim() }
+        if (text.isEmpty()) return 0L
+        val parts = text.trim().split(":").map { it.trim() }
         return try {
             when (parts.size) {
-                1 -> parts[0].toLong()
-                2 -> parts[0].toLong() * 60 + parts[1].toLong()
-                3 -> parts[0].toLong() * 3600 + parts[1].toLong() * 60 + parts[2].toLong()
+                1 -> parts[0].toLongOrNull() ?: 0L
+                2 -> (parts[0].toLongOrNull() ?: 0L) * 60 + (parts[1].toLongOrNull() ?: 0L)
+                3 -> (parts[0].toLongOrNull() ?: 0L) * 3600 + (parts[1].toLongOrNull() ?: 0L) * 60 + (parts[2].toLongOrNull() ?: 0L)
                 else -> 0L
             }
         } catch (e: Exception) {
@@ -567,16 +927,23 @@ object YoutubeAuthenticatedExtractor {
     }
 
     private fun parseViewCount(text: String): Long {
-        val clean = text.replace(",", "").replace(".", "").lowercase()
-        val digits = clean.filter { it.isDigit() }
-        if (digits.isEmpty()) return -1L
-        val base = digits.toLongOrNull() ?: return -1L
-        return when {
-            clean.contains("k") || clean.contains("thousand") -> base * 1_000L
-            clean.contains("m") || clean.contains("million") -> base * 1_000_000L
-            clean.contains("b") || clean.contains("billion") -> base * 1_000_000_000L
-            else -> base
+        if (text.isEmpty()) return -1L
+        val lower = text.lowercase().replace(",", "").trim()
+        if (lower.contains("no views")) return 0L
+
+        val regex = Regex("""([\d.]+)\s*([kmb])?""")
+        val match = regex.find(lower) ?: return -1L
+        val numStr = match.groupValues[1]
+        val unit = match.groupValues[2]
+
+        val number = numStr.toDoubleOrNull() ?: return -1L
+        val multiplier = when (unit) {
+            "k" -> 1_000.0
+            "m" -> 1_000_000.0
+            "b" -> 1_000_000_000.0
+            else -> 1.0
         }
+        return (number * multiplier).toLong()
     }
 
     private fun extractAccountNameFromJson(json: JSONObject): String? {

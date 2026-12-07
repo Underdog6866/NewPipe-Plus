@@ -4,6 +4,7 @@ import android.view.View
 import com.xwray.groupie.viewbinding.BindableItem
 import org.schabi.newpipe.R
 import org.schabi.newpipe.databinding.ListStreamCardItemBinding
+import org.schabi.newpipe.extractor.stream.ContentAvailability
 import org.schabi.newpipe.extractor.stream.StreamInfoItem
 import org.schabi.newpipe.util.Localization
 import org.schabi.newpipe.util.StreamTypeUtil
@@ -22,7 +23,15 @@ class YoutubeHomeItem(
 
     override fun bind(viewBinding: ListStreamCardItemBinding, position: Int) {
         viewBinding.itemVideoTitleView.text = streamInfoItem.name
-        viewBinding.itemUploaderView.text = streamInfoItem.uploaderName
+
+        val uploader = if (!streamInfoItem.uploaderName.isNullOrEmpty()) {
+            streamInfoItem.uploaderName
+        } else {
+            "YouTube"
+        }
+        viewBinding.itemUploaderView.text = uploader
+        viewBinding.itemUploaderView.visibility = View.VISIBLE
+
         viewBinding.itemThumbnailView.setImageResource(R.drawable.placeholder_thumbnail_video)
         CoilHelper.loadThumbnail(viewBinding.itemThumbnailView, streamInfoItem.thumbnails)
 
@@ -36,8 +45,11 @@ class YoutubeHomeItem(
                 append(streamInfoItem.textualUploadDate)
             }
         }
-        viewBinding.itemAdditionalDetails.text = details
-        viewBinding.itemAdditionalDetails.visibility = if (details.isNotEmpty()) View.VISIBLE else View.GONE
+        viewBinding.itemAdditionalDetails.text = if (details.isNotEmpty()) details else "YouTube"
+        viewBinding.itemAdditionalDetails.visibility = View.VISIBLE
+
+        val isMembership = streamInfoItem.contentAvailability == ContentAvailability.MEMBERSHIP
+        viewBinding.itemMembershipBadge.visibility = if (isMembership) View.VISIBLE else View.GONE
 
         if (streamInfoItem.duration > 0) {
             viewBinding.itemDurationView.text = Localization.getDurationString(streamInfoItem.duration)

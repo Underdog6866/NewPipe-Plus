@@ -1,6 +1,7 @@
 package org.schabi.newpipe.extractor.services.youtube.authenticated
 
 import io.reactivex.rxjava3.core.Single
+import org.schabi.newpipe.authenticated.YoutubeAuthenticatedExtractor.HomeFeedResult
 import org.schabi.newpipe.extractor.stream.StreamInfo
 import org.schabi.newpipe.extractor.stream.StreamInfoItem
 
@@ -16,8 +17,9 @@ object YoutubeAuthenticatedExtractor {
     }
 
     @JvmStatic
-    fun getHomeFeed(): Single<List<StreamInfoItem>> {
-        return org.schabi.newpipe.authenticated.YoutubeAuthenticatedExtractor.getHomeFeed()
+    @JvmOverloads
+    fun getHomeFeed(continuationToken: String? = null): Single<HomeFeedResult> {
+        return org.schabi.newpipe.authenticated.YoutubeAuthenticatedExtractor.getHomeFeed(continuationToken)
     }
 
     @JvmStatic

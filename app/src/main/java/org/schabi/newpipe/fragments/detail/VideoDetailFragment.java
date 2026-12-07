@@ -1534,13 +1534,6 @@ public final class VideoDetailFragment
         currentInfo = info;
         setInitialData(info.getServiceId(), info.getOriginalUrl(), info.getName(), playQueue);
 
-        if (org.schabi.newpipe.account.AccountHelper.INSTANCE.isYoutubeLoggedIn()) {
-            disposables.add(org.schabi.newpipe.authenticated.YoutubeAuthenticatedExtractor
-                    .updateWatchHistory(info)
-                    .onErrorComplete()
-                    .subscribe());
-        }
-
         updateTabs(info);
 
         animate(binding.detailThumbnailPlayButton, true, 200);

@@ -6,10 +6,12 @@ import android.view.View
 import android.view.ViewGroup
 import androidx.lifecycle.ViewModelProvider
 import androidx.recyclerview.widget.GridLayoutManager
+import androidx.recyclerview.widget.RecyclerView
 import com.google.android.material.tabs.TabLayout
 import com.xwray.groupie.GroupieAdapter
 import org.schabi.newpipe.databinding.FragmentYoutubeHomeBinding
 import org.schabi.newpipe.fragments.BaseStateFragment
+import org.schabi.newpipe.fragments.OnScrollBelowItemsListener
 import org.schabi.newpipe.local.youtube.YoutubeHomeItem
 import org.schabi.newpipe.local.youtube.YoutubeHomeState
 import org.schabi.newpipe.local.youtube.YoutubeHomeViewModel
@@ -63,6 +65,11 @@ class YoutubeHomeFragment : BaseStateFragment<YoutubeHomeState>() {
             layoutManager = GridLayoutManager(requireContext(), getGridSpanCountStreams(requireContext())).apply {
                 spanSizeLookup = groupAdapter.spanSizeLookup
             }
+            addOnScrollListener(object : OnScrollBelowItemsListener() {
+                override fun onScrolledDown(recyclerView: RecyclerView?) {
+                    viewModel.loadMoreContent()
+                }
+            })
         }
 
         binding.swipeRefreshLayout.setOnRefreshListener {
