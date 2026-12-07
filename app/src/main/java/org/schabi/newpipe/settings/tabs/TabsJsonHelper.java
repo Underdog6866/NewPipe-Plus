@@ -23,6 +23,7 @@ public final class TabsJsonHelper {
             Tab.Type.DEFAULT_KIOSK.getTab(),
             Tab.Type.FEED.getTab(),
             Tab.Type.SUBSCRIPTIONS.getTab(),
+            Tab.Type.YOUTUBE_HOME.getTab(),
             Tab.Type.BOOKMARKS.getTab());
 
     private TabsJsonHelper() { }

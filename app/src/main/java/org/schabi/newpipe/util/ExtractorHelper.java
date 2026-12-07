@@ -34,12 +34,15 @@ import androidx.preference.PreferenceManager;
 
 import org.schabi.newpipe.MainActivity;
 import org.schabi.newpipe.R;
+import org.schabi.newpipe.account.AccountHelper;
+import org.schabi.newpipe.authenticated.YoutubeAuthenticatedExtractor;
 import org.schabi.newpipe.extractor.Info;
 import org.schabi.newpipe.extractor.InfoItem;
 import org.schabi.newpipe.extractor.ListExtractor.InfoItemsPage;
 import org.schabi.newpipe.extractor.MetaInfo;
 import org.schabi.newpipe.extractor.NewPipe;
 import org.schabi.newpipe.extractor.Page;
+import org.schabi.newpipe.extractor.ServiceList;
 import org.schabi.newpipe.extractor.channel.ChannelInfo;
 import org.schabi.newpipe.extractor.channel.tabs.ChannelTabInfo;
 import org.schabi.newpipe.extractor.comments.CommentsInfo;
@@ -115,7 +118,28 @@ public final class ExtractorHelper {
                                                    final boolean forceLoad) {
         checkServiceId(serviceId);
         return checkCache(forceLoad, serviceId, url, InfoCache.Type.STREAM,
-                Single.fromCallable(() -> StreamInfo.getInfo(NewPipe.getService(serviceId), url)));
+                Single.fromCallable(() -> StreamInfo.getInfo(NewPipe.getService(serviceId), url)))
+                .flatMap(info -> {
+                    if (serviceId == ServiceList.YouTube.getServiceId()
+                            && AccountHelper.INSTANCE.isYoutubeLoggedIn()) {
+                        final String videoId = info.getId() != null ? info.getId()
+                                : (info.getUrl() != null && info.getUrl().contains("v=")
+                                ? info.getUrl().substring(info.getUrl().indexOf("v=") + 2)
+                                .split("&")[0] : "");
+                        if (!videoId.isEmpty()) {
+                            return YoutubeAuthenticatedExtractor
+                                    .getVideoRecommendations(videoId)
+                                    .map(items -> {
+                                        if (!items.isEmpty()) {
+                                            info.setRelatedItems(new java.util.ArrayList<>(items));
+                                        }
+                                        return info;
+                                    })
+                                    .onErrorReturnItem(info);
+                        }
+                    }
+                    return Single.just(info);
+                });
     }
 
     public static Single<ChannelInfo> getChannelInfo(final int serviceId, final String url,

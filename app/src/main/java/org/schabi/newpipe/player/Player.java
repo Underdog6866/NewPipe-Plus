@@ -673,6 +673,7 @@ public final class Player implements PlaybackListener, Listener {
         if (DEBUG) {
             Log.d(TAG, "destroyPlayer() called");
         }
+        org.schabi.newpipe.authenticated.YouTubeWatchHistoryTracker.stopSession();
         UIs.call(PlayerUi::destroyPlayer);
 
         if (!exoPlayerIsNull()) {
@@ -1010,6 +1011,7 @@ public final class Player implements PlaybackListener, Listener {
         if (isPrepared) {
             UIs.call(ui -> ui.onUpdateProgress(currentProgress, duration, bufferPercent));
             notifyProgressUpdateToListeners(currentProgress, duration, bufferPercent);
+            org.schabi.newpipe.authenticated.YouTubeWatchHistoryTracker.onProgress(currentProgress);
         }
     }
 
@@ -1207,6 +1209,9 @@ public final class Player implements PlaybackListener, Listener {
         }
 
         UIs.call(PlayerUi::onPlaying);
+        org.schabi.newpipe.authenticated.YouTubeWatchHistoryTracker.onResume(
+                simpleExoPlayer != null ? simpleExoPlayer.getCurrentPosition() : 0L
+        );
     }
 
     private void onBuffering() {
@@ -1227,6 +1232,9 @@ public final class Player implements PlaybackListener, Listener {
         }
 
         UIs.call(PlayerUi::onPaused);
+        org.schabi.newpipe.authenticated.YouTubeWatchHistoryTracker.onPause(
+                simpleExoPlayer != null ? simpleExoPlayer.getCurrentPosition() : 0L
+        );
     }
 
     private void onPausedSeek() {
@@ -1245,6 +1253,9 @@ public final class Player implements PlaybackListener, Listener {
         }
 
         UIs.call(PlayerUi::onCompleted);
+        org.schabi.newpipe.authenticated.YouTubeWatchHistoryTracker.onCompleted(
+                simpleExoPlayer != null ? simpleExoPlayer.getDuration() : 0L
+        );
 
         if (playQueue.getIndex() < playQueue.size() - 1) {
             playQueue.offsetIndex(+1);
@@ -1720,9 +1731,13 @@ public final class Player implements PlaybackListener, Listener {
             Log.d(TAG, "seekBy() called with: position = [" + positionMillis + "]");
         }
         if (!exoPlayerIsNull()) {
+            final long oldPos = simpleExoPlayer.getCurrentPosition();
             // prevent invalid positions when fast-forwarding/-rewinding
             simpleExoPlayer.seekTo(MathUtils.clamp(positionMillis, 0,
                     simpleExoPlayer.getDuration()));
+            org.schabi.newpipe.authenticated.YouTubeWatchHistoryTracker.onSeek(
+                    oldPos, positionMillis
+            );
         }
     }
 
@@ -1859,8 +1874,16 @@ public final class Player implements PlaybackListener, Listener {
     //region StreamInfo history: views and progress
 
     private void registerStreamViewed() {
-        getCurrentStreamInfo().ifPresent(info -> databaseUpdateDisposable
-                .add(recordManager.onViewed(info).onErrorComplete().subscribe()));
+        getCurrentStreamInfo().ifPresent(info -> {
+            databaseUpdateDisposable.add(
+                    recordManager.onViewed(info).onErrorComplete().subscribe());
+            if (org.schabi.newpipe.account.AccountHelper.INSTANCE.isYoutubeLoggedIn()) {
+                org.schabi.newpipe.authenticated.YoutubeAuthenticatedExtractor
+                        .updateWatchHistory(info)
+                        .onErrorComplete()
+                        .subscribe();
+            }
+        });
     }
 
     private void saveStreamProgressState(final long progressMillis) {
@@ -1925,6 +1948,13 @@ public final class Player implements PlaybackListener, Listener {
 
         loadCurrentThumbnail(info.getThumbnails());
         registerStreamViewed();
+        org.schabi.newpipe.authenticated.YouTubeWatchHistoryTracker.startSession(
+                info.getServiceId(),
+                info.getUrl(),
+                info.getId(),
+                info.getDuration(),
+                simpleExoPlayer != null ? simpleExoPlayer.getCurrentPosition() : 0L
+        );
 
         notifyMetadataUpdateToListeners();
         notifyAudioTrackUpdateToListeners();

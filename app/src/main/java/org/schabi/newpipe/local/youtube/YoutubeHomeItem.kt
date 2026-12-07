@@ -1,0 +1,56 @@
+package org.schabi.newpipe.local.youtube
+
+import android.view.View
+import com.xwray.groupie.viewbinding.BindableItem
+import org.schabi.newpipe.R
+import org.schabi.newpipe.databinding.ListStreamCardItemBinding
+import org.schabi.newpipe.extractor.stream.StreamInfoItem
+import org.schabi.newpipe.util.Localization
+import org.schabi.newpipe.util.StreamTypeUtil
+import org.schabi.newpipe.util.image.CoilHelper
+
+class YoutubeHomeItem(
+    val streamInfoItem: StreamInfoItem,
+    val onItemClick: (StreamInfoItem) -> Unit
+) : BindableItem<ListStreamCardItemBinding>() {
+
+    override fun getLayout(): Int = R.layout.list_stream_card_item
+
+    override fun initializeViewBinding(view: View): ListStreamCardItemBinding {
+        return ListStreamCardItemBinding.bind(view)
+    }
+
+    override fun bind(viewBinding: ListStreamCardItemBinding, position: Int) {
+        viewBinding.itemVideoTitleView.text = streamInfoItem.name
+        viewBinding.itemUploaderView.text = streamInfoItem.uploaderName
+        viewBinding.itemThumbnailView.setImageResource(R.drawable.placeholder_thumbnail_video)
+        CoilHelper.loadThumbnail(viewBinding.itemThumbnailView, streamInfoItem.thumbnails)
+
+        val context = viewBinding.root.context
+        val details = buildString {
+            if (streamInfoItem.viewCount >= 0) {
+                append(Localization.localizeViewCount(context, streamInfoItem.viewCount))
+            }
+            if (!streamInfoItem.textualUploadDate.isNullOrEmpty()) {
+                if (isNotEmpty()) append(" • ")
+                append(streamInfoItem.textualUploadDate)
+            }
+        }
+        viewBinding.itemAdditionalDetails.text = details
+        viewBinding.itemAdditionalDetails.visibility = if (details.isNotEmpty()) View.VISIBLE else View.GONE
+
+        if (streamInfoItem.duration > 0) {
+            viewBinding.itemDurationView.text = Localization.getDurationString(streamInfoItem.duration)
+            viewBinding.itemDurationView.visibility = View.VISIBLE
+        } else if (StreamTypeUtil.isLiveStream(streamInfoItem.streamType)) {
+            viewBinding.itemDurationView.setText(R.string.duration_live)
+            viewBinding.itemDurationView.visibility = View.VISIBLE
+        } else {
+            viewBinding.itemDurationView.visibility = View.GONE
+        }
+
+        viewBinding.root.setOnClickListener {
+            onItemClick(streamInfoItem)
+        }
+    }
+}

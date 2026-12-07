@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<PreferenceScreen xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <Preference
+        android:key="account_status_preference"
+        android:title="Account Status"
+        android:summary="Not logged in"
+        android:selectable="false" />
+
+    <Preference
+        android:key="account_login_preference"
+        android:title="Login"
+        android:summary="Login to YouTube account" />
+
+    <Preference
+        android:key="account_logout_preference"
+        android:title="Logout"
+        android:summary="Logout from YouTube account" />
+
+</PreferenceScreen>

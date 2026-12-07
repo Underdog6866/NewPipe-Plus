@@ -10,6 +10,7 @@ import org.schabi.newpipe.error.ReCaptchaActivity;
 import org.schabi.newpipe.extractor.downloader.Downloader;
 import org.schabi.newpipe.extractor.downloader.Request;
 import org.schabi.newpipe.extractor.downloader.Response;
+import org.schabi.newpipe.account.AccountManager;
 import org.schabi.newpipe.extractor.exceptions.ReCaptchaException;
 import org.schabi.newpipe.util.InfoCache;
 
@@ -37,6 +38,7 @@ public final class DownloaderImpl extends Downloader {
             "youtube_restricted_mode_key";
     public static final String YOUTUBE_RESTRICTED_MODE_COOKIE = "PREF=f2=8000000";
     public static final String YOUTUBE_DOMAIN = "youtube.com";
+    public static final String YOUTUBE_SESSION_COOKIE_KEY = "youtube_session_cookies";
 
     private static DownloaderImpl instance;
     private final Map<String, String> mCookies;
@@ -78,9 +80,22 @@ public final class DownloaderImpl extends Downloader {
     public String getCookies(final String url) {
         final String youtubeCookie = url.contains(YOUTUBE_DOMAIN)
                 ? getCookie(YOUTUBE_RESTRICTED_MODE_COOKIE_KEY) : null;
+        final String youtubeSessionCookie = url.contains(YOUTUBE_DOMAIN)
+                ? getCookie(YOUTUBE_SESSION_COOKIE_KEY) : null;
+
+        String effectiveSessionCookie = youtubeSessionCookie;
+        if (effectiveSessionCookie == null && url.contains(YOUTUBE_DOMAIN)) {
+            try {
+                effectiveSessionCookie = AccountManager.getInstance().getYoutubeCookies();
+            } catch (final IllegalStateException e) {
+                // AccountManager not initialized, skip
+            }
+        }
 
         // Recaptcha cookie is always added TODO: not sure if this is necessary
-        return Stream.of(youtubeCookie, getCookie(ReCaptchaActivity.RECAPTCHA_COOKIES_KEY))
+        final String recaptchaCookie =
+                getCookie(ReCaptchaActivity.RECAPTCHA_COOKIES_KEY);
+        return Stream.of(youtubeCookie, effectiveSessionCookie, recaptchaCookie)
                 .filter(Objects::nonNull)
                 .flatMap(cookies -> Arrays.stream(cookies.split("; *")))
                 .distinct()

@@ -95,6 +95,8 @@ public abstract class Tab {
                     return new PlaylistTab(jsonObject);
                 case FEEDGROUP:
                     return new FeedGroupTab(jsonObject);
+                case YOUTUBE_HOME:
+                    return new YoutubeHomeTab(jsonObject);
             }
         }
 
@@ -165,7 +167,8 @@ public abstract class Tab {
         KIOSK(new KioskTab()),
         CHANNEL(new ChannelTab()),
         PLAYLIST(new PlaylistTab()),
-        FEEDGROUP(new FeedGroupTab());
+        FEEDGROUP(new FeedGroupTab()),
+        YOUTUBE_HOME(new YoutubeHomeTab());
 
         private final Tab tab;
 
@@ -742,6 +745,59 @@ public abstract class Tab {
 
         public int getIconId() {
             return iconId;
+        }
+    }
+
+    public static class YoutubeHomeTab extends Tab {
+        public static final int ID = 10;
+
+        private YoutubeHomeTab() {
+            super();
+        }
+
+        public YoutubeHomeTab(final JsonObject jsonObject) {
+            super(jsonObject);
+        }
+
+        @Override
+        public int getTabId() {
+            return ID;
+        }
+
+        @Override
+        public String getTabName(final Context context) {
+            return context.getString(R.string.tab_youtube_home);
+        }
+
+        @DrawableRes
+        @Override
+        public int getTabIconRes(final Context context) {
+            return R.drawable.ic_tv;
+        }
+
+        @Override
+        public Fragment getFragment(final Context context) {
+            return new org.schabi.newpipe.fragments.list.youtube.YoutubeHomeFragment();
+        }
+
+        @Override
+        protected void writeDataToJson(final JsonStringWriter writerSink) {
+            // No-op
+        }
+
+        @Override
+        protected void readDataFromJson(final JsonObject jsonObject) {
+            // No-op
+        }
+
+        @Override
+        public boolean equals(final Object obj) {
+            return obj instanceof YoutubeHomeTab;
+        }
+
+        @Override
+        public int hashCode() {
+            return Objects.hash(getTabId());
         }
     }
 }
