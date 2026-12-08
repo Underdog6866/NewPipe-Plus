@@ -24,6 +24,7 @@ import com.xwray.groupie.Section
 import com.xwray.groupie.viewbinding.GroupieViewHolder
 import io.reactivex.rxjava3.disposables.CompositeDisposable
 import org.schabi.newpipe.R
+import org.schabi.newpipe.account.AccountHelper
 import org.schabi.newpipe.database.feed.model.FeedGroupEntity.Companion.GROUP_ALL_ID
 import org.schabi.newpipe.databinding.DialogTitleBinding
 import org.schabi.newpipe.databinding.FeedItemCarouselBinding
@@ -176,8 +177,20 @@ class SubscriptionFragment : BaseStateFragment<SubscriptionState>() {
     }
 
     private fun onImportFromServiceSelected(serviceId: Int) {
-        val fragmentManager = fm
-        NavigationHelper.openSubscriptionsImportFragment(fragmentManager, serviceId)
+        if (serviceId == ServiceList.YouTube.serviceId && AccountHelper.isYoutubeLoggedIn()) {
+            Toast.makeText(requireContext(), "Downloading subscriptions from YouTube account...", Toast.LENGTH_SHORT).show()
+            viewModel.downloadAccountSubscriptions(
+                onSuccess = { count ->
+                    Toast.makeText(requireContext(), "Downloaded $count channels from YouTube account", Toast.LENGTH_SHORT).show()
+                },
+                onError = { error ->
+                    Toast.makeText(requireContext(), "Failed to download subscriptions: ${error.localizedMessage}", Toast.LENGTH_LONG).show()
+                }
+            )
+        } else {
+            val fragmentManager = fm
+            NavigationHelper.openSubscriptionsImportFragment(fragmentManager, serviceId)
+        }
     }
 
     private fun openReorderDialog() {
@@ -200,6 +213,9 @@ class SubscriptionFragment : BaseStateFragment<SubscriptionState>() {
         binding.itemsList.itemAnimator = null
 
         viewModel = ViewModelProvider(this)[SubscriptionViewModel::class.java]
+        if (AccountHelper.isYoutubeLoggedIn()) {
+            viewModel.downloadAccountSubscriptions()
+        }
         viewModel.stateLiveData.observe(viewLifecycleOwner) { it?.let(this::handleResult) }
         viewModel.feedGroupsLiveData.observe(viewLifecycleOwner) {
             it?.let { (groups, listViewMode) ->

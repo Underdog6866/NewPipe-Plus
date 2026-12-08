@@ -81,7 +81,6 @@ class YoutubeHomeFragment : BaseStateFragment<YoutubeHomeState>() {
                 when (tab?.position) {
                     0 -> viewModel.setFeedType(FeedType.RECOMMENDATIONS)
                     1 -> viewModel.setFeedType(FeedType.SUBSCRIPTIONS)
-                    2 -> viewModel.setFeedType(FeedType.HISTORY)
                 }
             }
 
@@ -91,7 +90,16 @@ class YoutubeHomeFragment : BaseStateFragment<YoutubeHomeState>() {
             }
         })
 
-        viewModel.loadContent()
+        val initialFeedTypeOrdinal = arguments?.getInt(ARG_FEED_TYPE, FeedType.RECOMMENDATIONS.ordinal)
+            ?: FeedType.RECOMMENDATIONS.ordinal
+        val initialFeedType = FeedType.entries.toTypedArray().getOrElse(initialFeedTypeOrdinal) { FeedType.RECOMMENDATIONS }
+
+        val tabToSelect = binding.tabLayoutFeed.getTabAt(initialFeedType.ordinal)
+        if (tabToSelect != null && binding.tabLayoutFeed.selectedTabPosition != initialFeedType.ordinal) {
+            tabToSelect.select()
+        } else {
+            viewModel.setFeedType(initialFeedType)
+        }
     }
 
     override fun handleResult(result: YoutubeHomeState) {
@@ -100,6 +108,7 @@ class YoutubeHomeFragment : BaseStateFragment<YoutubeHomeState>() {
 
             is YoutubeHomeState.LoadedState -> {
                 hideLoading()
+                binding.swipeRefreshLayout.isRefreshing = result.isLoadingMore
                 groupAdapter.clear()
                 if (result.items.isEmpty()) {
                     showEmptyState()
@@ -149,5 +158,20 @@ class YoutubeHomeFragment : BaseStateFragment<YoutubeHomeState>() {
     override fun onDestroyView() {
         super.onDestroyView()
         _binding = null
+    }
+
+    companion object {
+        private const val ARG_FEED_TYPE = "arg_feed_type"
+
+        @JvmStatic
+        @JvmOverloads
+        fun newInstance(feedType: FeedType = FeedType.RECOMMENDATIONS): YoutubeHomeFragment {
+            val fragment = YoutubeHomeFragment()
+            val args = Bundle().apply {
+                putInt(ARG_FEED_TYPE, feedType.ordinal)
+            }
+            fragment.arguments = args
+            return fragment
+        }
     }
 }

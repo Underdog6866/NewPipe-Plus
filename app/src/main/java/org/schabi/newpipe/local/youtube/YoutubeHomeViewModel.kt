@@ -9,17 +9,14 @@ import androidx.lifecycle.ViewModelProvider
 import io.reactivex.rxjava3.disposables.CompositeDisposable
 import org.schabi.newpipe.account.AccountHelper
 import org.schabi.newpipe.authenticated.YoutubeAuthenticatedExtractor
-import org.schabi.newpipe.extractor.NewPipe
 import org.schabi.newpipe.extractor.ServiceList
 import org.schabi.newpipe.extractor.stream.StreamInfoItem
-import org.schabi.newpipe.util.ExtractorHelper
 
 class YoutubeHomeViewModel(application: Application) : AndroidViewModel(application) {
 
     enum class FeedType {
         RECOMMENDATIONS,
-        SUBSCRIPTIONS,
-        HISTORY
+        SUBSCRIPTIONS
     }
 
     private val _state = MutableLiveData<YoutubeHomeState>()
@@ -45,9 +42,6 @@ class YoutubeHomeViewModel(application: Application) : AndroidViewModel(applicat
         currentContinuationToken = null
         isLoadingMore = false
 
-        val serviceId = ServiceList.YouTube.serviceId
-        val service = NewPipe.getService(serviceId)
-
         if (currentFeedType == FeedType.RECOMMENDATIONS) {
             disposables.add(
                 YoutubeAuthenticatedExtractor.getHomeFeed(null)
@@ -59,18 +53,26 @@ class YoutubeHomeViewModel(application: Application) : AndroidViewModel(applicat
                                 items = ArrayList(loadedItems),
                                 oldestUpdate = null,
                                 notLoadedCount = 0,
-                                itemsErrors = emptyList()
+                                itemsErrors = emptyList(),
+                                isLoadingMore = false
                             )
                         )
-                    }, { _ ->
-                        loadTrendingKiosk(serviceId, service)
+                    }, { error ->
+                        _state.postValue(
+                            YoutubeHomeState.LoadedState(
+                                items = emptyList(),
+                                oldestUpdate = null,
+                                notLoadedCount = 0,
+                                itemsErrors = listOf(error),
+                                isLoadingMore = false
+                            )
+                        )
                     })
             )
         } else if (AccountHelper.isYoutubeLoggedIn()) {
             val singleCall = when (currentFeedType) {
                 FeedType.RECOMMENDATIONS -> YoutubeAuthenticatedExtractor.getHomeFeed(null).map { it.items }
                 FeedType.SUBSCRIPTIONS -> YoutubeAuthenticatedExtractor.getSubscriptions()
-                FeedType.HISTORY -> YoutubeAuthenticatedExtractor.getWatchHistory()
             }
 
             disposables.add(
@@ -81,7 +83,8 @@ class YoutubeHomeViewModel(application: Application) : AndroidViewModel(applicat
                             items = ArrayList(loadedItems),
                             oldestUpdate = null,
                             notLoadedCount = 0,
-                            itemsErrors = emptyList()
+                            itemsErrors = emptyList(),
+                            isLoadingMore = false
                         )
                     )
                 }, { error ->
@@ -94,7 +97,8 @@ class YoutubeHomeViewModel(application: Application) : AndroidViewModel(applicat
                     items = emptyList(),
                     oldestUpdate = null,
                     notLoadedCount = 0,
-                    itemsErrors = emptyList()
+                    itemsErrors = emptyList(),
+                    isLoadingMore = false
                 )
             )
         }
@@ -106,6 +110,11 @@ class YoutubeHomeViewModel(application: Application) : AndroidViewModel(applicat
         if (token.isEmpty()) return
 
         isLoadingMore = true
+        val currentState = _state.value
+        if (currentState is YoutubeHomeState.LoadedState) {
+            _state.postValue(currentState.copy(isLoadingMore = true))
+        }
+
         disposables.add(
             YoutubeAuthenticatedExtractor.getHomeFeed(token)
                 .subscribe({ result ->
@@ -118,37 +127,16 @@ class YoutubeHomeViewModel(application: Application) : AndroidViewModel(applicat
                             items = ArrayList(loadedItems),
                             oldestUpdate = null,
                             notLoadedCount = 0,
-                            itemsErrors = emptyList()
+                            itemsErrors = emptyList(),
+                            isLoadingMore = false
                         )
                     )
                 }, { _ ->
                     isLoadingMore = false
-                })
-        )
-    }
-
-    private fun loadTrendingKiosk(serviceId: Int, service: org.schabi.newpipe.extractor.StreamingService) {
-        val defaultKioskId = service.kioskList.defaultKioskId
-        val url = service.kioskList.getListLinkHandlerFactoryByType(defaultKioskId)
-            .fromId(defaultKioskId).url
-
-        disposables.add(
-            ExtractorHelper.getKioskInfo(serviceId, url, true)
-                .map { kioskInfo ->
-                    @Suppress("UNCHECKED_CAST")
-                    val items = kioskInfo.relatedItems as List<StreamInfoItem>
-                    loadedItems.addAll(items)
-                    YoutubeHomeState.LoadedState(
-                        items = ArrayList(loadedItems),
-                        oldestUpdate = null,
-                        notLoadedCount = 0,
-                        itemsErrors = emptyList()
-                    )
-                }
-                .subscribe({ state ->
-                    _state.postValue(state)
-                }, { error ->
-                    _state.postValue(YoutubeHomeState.ErrorState(error))
+                    val stateAfterError = _state.value
+                    if (stateAfterError is YoutubeHomeState.LoadedState) {
+                        _state.postValue(stateAfterError.copy(isLoadingMore = false))
+                    }
                 })
         )
     }

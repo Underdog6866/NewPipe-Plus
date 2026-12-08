@@ -13,6 +13,7 @@ import android.view.ViewGroup;
 import android.widget.Button;
 import android.widget.EditText;
 import android.widget.TextView;
+import android.widget.Toast;
 
 import androidx.activity.result.ActivityResult;
 import androidx.activity.result.ActivityResultLauncher;
@@ -30,7 +31,9 @@ import org.schabi.newpipe.R;
 import org.schabi.newpipe.error.ErrorInfo;
 import org.schabi.newpipe.error.ErrorUtil;
 import org.schabi.newpipe.error.UserAction;
+import org.schabi.newpipe.account.AccountHelper;
 import org.schabi.newpipe.extractor.NewPipe;
+import org.schabi.newpipe.extractor.ServiceList;
 import org.schabi.newpipe.extractor.exceptions.ExtractionException;
 import org.schabi.newpipe.extractor.subscription.SubscriptionExtractor;
 import org.schabi.newpipe.local.subscription.workers.SubscriptionImportInput;
@@ -119,9 +122,13 @@ public class SubscriptionsImportFragment extends BaseFragment {
 
         infoTextView = rootView.findViewById(R.id.info_text_view);
 
-        // TODO: Support services that can import from more than one source
-        //  (show the option to the user)
-        if (supportedSources.contains(CHANNEL_URL)) {
+        if (currentServiceId == ServiceList.YouTube.getServiceId()
+                && AccountHelper.isYoutubeLoggedIn()) {
+            inputButton.setText("Download Subscriptions from YouTube Account");
+            inputText.setVisibility(View.GONE);
+            setInfoText("You are signed in to YouTube. Tap below to download "
+                    + "subscribed channels directly from your account into NewPipe.");
+        } else if (supportedSources.contains(CHANNEL_URL)) {
             inputButton.setText(R.string.import_title);
             inputText.setVisibility(View.VISIBLE);
             inputText.setHint(ServiceHelper.getImportInstructionsHint(currentServiceId));
@@ -153,7 +160,10 @@ public class SubscriptionsImportFragment extends BaseFragment {
     }
 
     private void onImportClicked() {
-        if (inputText.getVisibility() == View.VISIBLE) {
+        if (currentServiceId == ServiceList.YouTube.getServiceId()
+                && AccountHelper.isYoutubeLoggedIn()) {
+            onImportAccount();
+        } else if (inputText.getVisibility() == View.VISIBLE) {
             final String value = inputText.getText().toString();
             if (!value.isEmpty()) {
                 onImportUrl(value);
@@ -161,6 +171,26 @@ public class SubscriptionsImportFragment extends BaseFragment {
         } else {
             onImportFile();
         }
+    }
+
+    private void onImportAccount() {
+        Toast.makeText(requireContext(), "Downloading subscriptions from YouTube account...",
+                Toast.LENGTH_SHORT).show();
+        final SubscriptionViewModel viewModel =
+                new androidx.lifecycle.ViewModelProvider(this).get(SubscriptionViewModel.class);
+        viewModel.downloadAccountSubscriptions(
+                count -> {
+                    Toast.makeText(requireContext(), "Downloaded " + count
+                            + " channels from YouTube account", Toast.LENGTH_SHORT).show();
+                    activity.finish();
+                    return kotlin.Unit.INSTANCE;
+                },
+                error -> {
+                    Toast.makeText(requireContext(), "Failed to download subscriptions: "
+                            + error.getLocalizedMessage(), Toast.LENGTH_LONG).show();
+                    return kotlin.Unit.INSTANCE;
+                }
+        );
     }
 
     public void onImportUrl(final String value) {

@@ -6,10 +6,14 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.LiveData
 import androidx.lifecycle.MutableLiveData
 import com.xwray.groupie.Group
+import io.reactivex.rxjava3.android.schedulers.AndroidSchedulers
 import io.reactivex.rxjava3.core.Flowable
+import io.reactivex.rxjava3.disposables.CompositeDisposable
 import io.reactivex.rxjava3.processors.BehaviorProcessor
 import io.reactivex.rxjava3.schedulers.Schedulers
 import java.util.concurrent.TimeUnit
+import org.schabi.newpipe.account.AccountHelper
+import org.schabi.newpipe.authenticated.YoutubeAuthenticatedExtractor
 import org.schabi.newpipe.info_list.ItemViewMode
 import org.schabi.newpipe.local.feed.FeedDatabaseManager
 import org.schabi.newpipe.local.subscription.item.ChannelItem
@@ -21,6 +25,7 @@ import org.schabi.newpipe.util.ThemeHelper.getItemViewMode
 class SubscriptionViewModel(application: Application) : AndroidViewModel(application) {
     private var feedDatabaseManager: FeedDatabaseManager = FeedDatabaseManager(application)
     private var subscriptionManager = SubscriptionManager(application)
+    private val disposables = CompositeDisposable()
 
     // true -> list view, false -> grid view
     private val listViewMode = BehaviorProcessor.createDefault(
@@ -65,6 +70,34 @@ class SubscriptionViewModel(application: Application) : AndroidViewModel(applica
         super.onCleared()
         stateItemsDisposable.dispose()
         feedGroupItemsDisposable.dispose()
+        disposables.dispose()
+    }
+
+    @JvmOverloads
+    fun downloadAccountSubscriptions(
+        onSuccess: ((Int) -> Unit)? = null,
+        onError: ((Throwable) -> Unit)? = null
+    ) {
+        if (!AccountHelper.isYoutubeLoggedIn()) {
+            onError?.invoke(IllegalStateException("User is not logged in to YouTube"))
+            return
+        }
+
+        val disposable = YoutubeAuthenticatedExtractor.getAccountSubscriptions()
+            .flatMapCompletable { entities ->
+                subscriptionManager.upsertSubscriptions(entities)
+                    .andThen(
+                        io.reactivex.rxjava3.core.Completable.fromAction {
+                            onSuccess?.invoke(entities.size)
+                        }
+                    )
+            }
+            .observeOn(AndroidSchedulers.mainThread())
+            .subscribe(
+                { },
+                { err -> onError?.invoke(err) }
+            )
+        disposables.add(disposable)
     }
 
     fun setListViewMode(newListViewMode: Boolean) {

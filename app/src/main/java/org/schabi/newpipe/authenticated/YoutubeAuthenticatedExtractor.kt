@@ -12,6 +12,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import org.schabi.newpipe.DownloaderImpl
 import org.schabi.newpipe.account.AccountManager
+import org.schabi.newpipe.database.subscription.SubscriptionEntity
 import org.schabi.newpipe.extractor.Image
 import org.schabi.newpipe.extractor.ServiceList
 import org.schabi.newpipe.extractor.services.youtube.extractors.YoutubeStreamInfoItemExtractor
@@ -160,6 +161,228 @@ object YoutubeAuthenticatedExtractor {
     @JvmStatic
     fun getSubscriptions(): Single<List<StreamInfoItem>> {
         return fetchBrowseFeed("FEsubscriptions").map { it.items }
+    }
+
+    /**
+     * Fetches all subscribed channels for the authenticated YouTube account directly from InnerTube (browseId = "FEchannels").
+     *
+     * @return a Single that emits a list of [SubscriptionEntity].
+     */
+    @JvmStatic
+    fun getAccountSubscriptions(): Single<List<SubscriptionEntity>> {
+        return Single.fromCallable {
+            val cookies = AccountManager.getInstance().getYoutubeCookies()
+            if (cookies.isNullOrEmpty()) {
+                throw IllegalStateException("User is not logged in to YouTube")
+            }
+
+            val sapisidHash = getSapisidHash(cookies)
+            val serviceId = ServiceList.YouTube.serviceId
+            val subscriptions = mutableListOf<SubscriptionEntity>()
+            var continuationToken: String? = null
+
+            do {
+                val url = "$INNERTUBE_URL/browse?key=$API_KEY"
+                val bodyJson = JSONObject().apply {
+                    put(
+                        "context",
+                        JSONObject().apply {
+                            put(
+                                "client",
+                                JSONObject().apply {
+                                    put("clientName", "WEB")
+                                    put("clientVersion", "2.20240101.00.00")
+                                    put("hl", "en")
+                                    put("gl", "US")
+                                }
+                            )
+                        }
+                    )
+                    if (!continuationToken.isNullOrEmpty()) {
+                        put("continuation", continuationToken)
+                    } else {
+                        put("browseId", "FEchannels")
+                    }
+                }
+
+                val reqBuilder = Request.Builder()
+                    .url(url)
+                    .post(bodyJson.toString().toRequestBody(MEDIA_TYPE_JSON))
+                    .addHeader("User-Agent", DownloaderImpl.USER_AGENT)
+                    .addHeader("Cookie", cookies)
+                    .addHeader("Origin", YOUTUBE_BASE_URL)
+                    .addHeader("X-Origin", YOUTUBE_BASE_URL)
+                    .addHeader("Referer", "$YOUTUBE_BASE_URL/feed/channels")
+                    .addHeader("X-Youtube-Client-Name", "1")
+                    .addHeader("X-Youtube-Client-Version", "2.20240101.00.00")
+
+                if (!sapisidHash.isNullOrEmpty()) {
+                    reqBuilder.addHeader("Authorization", sapisidHash)
+                }
+
+                val client = DownloaderImpl.getInstance().client
+                val response = client.newCall(reqBuilder.build()).execute()
+
+                if (!response.isSuccessful) {
+                    val code = response.code
+                    response.close()
+                    if (subscriptions.isNotEmpty()) break
+                    throw IOException("YouTube API error $code for browseId=FEchannels")
+                }
+
+                val responseBody = response.body?.string() ?: ""
+                response.close()
+
+                val json = JSONObject(responseBody)
+                parseChannelEntitiesRecursively(json, serviceId, subscriptions)
+
+                continuationToken = extractContinuationToken(json)
+            } while (!continuationToken.isNullOrEmpty())
+
+            subscriptions.distinctBy { it.url }
+        }.subscribeOn(Schedulers.io())
+    }
+
+    private fun parseChannelEntitiesRecursively(
+        node: Any,
+        serviceId: Int,
+        list: MutableList<SubscriptionEntity>
+    ) {
+        when (node) {
+            is JSONObject -> {
+                val keys = node.keys()
+                while (keys.hasNext()) {
+                    val key = keys.next()
+                    when (key) {
+                        "channelRenderer",
+                        "gridChannelRenderer",
+                        "pivotChannelRenderer" -> {
+                            val channelNode = node.optJSONObject(key)
+                            if (channelNode != null) {
+                                parseChannelRenderer(channelNode, serviceId)?.let { entity ->
+                                    list.add(entity)
+                                }
+                            }
+                        }
+
+                        "lockupViewModel" -> {
+                            val contentType = node.optString("contentType")
+                            if (contentType == "LOCKUP_CONTENT_TYPE_CHANNEL") {
+                                parseChannelLockupViewModel(node, serviceId)?.let { entity ->
+                                    list.add(entity)
+                                }
+                            } else {
+                                val child = node.opt(key)
+                                if (child != null) {
+                                    parseChannelEntitiesRecursively(child, serviceId, list)
+                                }
+                            }
+                        }
+
+                        else -> {
+                            val child = node.opt(key)
+                            if (child != null) {
+                                parseChannelEntitiesRecursively(child, serviceId, list)
+                            }
+                        }
+                    }
+                }
+            }
+
+            is JSONArray -> {
+                for (i in 0 until node.length()) {
+                    val child = node.opt(i)
+                    if (child != null) {
+                        parseChannelEntitiesRecursively(child, serviceId, list)
+                    }
+                }
+            }
+        }
+    }
+
+    private fun parseChannelRenderer(json: JSONObject, serviceId: Int): SubscriptionEntity? {
+        val channelId = json.optString("channelId").takeIf { it.isNotEmpty() }
+        var name = parseText(json.opt("title")) ?: parseText(json.opt("subscriberCountText")) ?: ""
+        var url = ""
+
+        val ep = json.optJSONObject("navigationEndpoint")
+            ?: json.optJSONObject("title")?.optJSONObject("navigationEndpoint")
+            ?: json.optJSONArray("runs")?.optJSONObject(0)?.optJSONObject("navigationEndpoint")
+        if (ep != null) {
+            val browseEp = ep.optJSONObject("browseEndpoint")
+                ?: ep.optJSONObject("innertubeCommand")?.optJSONObject("browseEndpoint")
+            val canonical = browseEp?.optString("canonicalBaseUrl") ?: ""
+            val bId = browseEp?.optString("browseId") ?: ""
+            url = when {
+                canonical.isNotEmpty() -> if (canonical.startsWith("http")) canonical else "$YOUTUBE_BASE_URL$canonical"
+                bId.isNotEmpty() -> "$YOUTUBE_BASE_URL/channel/$bId"
+                else -> ""
+            }
+        }
+
+        if (url.isEmpty() && !channelId.isNullOrEmpty()) {
+            url = "$YOUTUBE_BASE_URL/channel/$channelId"
+        }
+
+        if (url.isEmpty()) return null
+
+        val thumbnails = extractThumbnails(json, "")
+        val avatarUrl = thumbnails.firstOrNull()?.url ?: ""
+        val description = parseText(json.opt("descriptionSnippet")) ?: ""
+
+        val subText = parseText(json.opt("subscriberCountText"))
+        val subCount = if (!subText.isNullOrEmpty()) parseViewCount(subText) else null
+
+        if (name.isEmpty() || name == "YouTube") {
+            if (url.contains("/@")) {
+                val handle = url.substringAfter("/@").substringBefore("/").substringBefore("?")
+                if (handle.isNotEmpty()) name = "@$handle"
+            } else if (!channelId.isNullOrEmpty()) {
+                name = channelId
+            } else {
+                name = "Channel"
+            }
+        }
+
+        return SubscriptionEntity(
+            serviceId = serviceId,
+            url = url,
+            name = name,
+            avatarUrl = avatarUrl,
+            subscriberCount = subCount,
+            description = description
+        )
+    }
+
+    private fun parseChannelLockupViewModel(json: JSONObject, serviceId: Int): SubscriptionEntity? {
+        val lockup = json.optJSONObject("lockupViewModel") ?: json
+        val title = extractTitle(lockup)
+        val (uploaderName, uploaderUrl) = extractUploader(lockup)
+
+        val contentId = extractVideoId(lockup) ?: json.optString("contentId").takeIf { it.isNotEmpty() }
+        val finalUrl = when {
+            uploaderUrl.isNotEmpty() -> uploaderUrl
+            !contentId.isNullOrEmpty() -> "$YOUTUBE_BASE_URL/channel/$contentId"
+            else -> return null
+        }
+
+        val name = when {
+            uploaderName.isNotEmpty() && uploaderName != "YouTube" -> uploaderName
+            title.isNotEmpty() && title != "YouTube Video" -> title
+            else -> "Channel"
+        }
+
+        val thumbnails = extractThumbnails(lockup, "")
+        val avatarUrl = thumbnails.firstOrNull()?.url ?: ""
+
+        return SubscriptionEntity(
+            serviceId = serviceId,
+            url = finalUrl,
+            name = name,
+            avatarUrl = avatarUrl,
+            subscriberCount = null,
+            description = ""
+        )
     }
 
     /**
@@ -349,6 +572,21 @@ object YoutubeAuthenticatedExtractor {
                 while (keys.hasNext()) {
                     val key = keys.next()
                     when (key) {
+                        "adSlotRenderer",
+                        "inFeedAdLayoutRenderer",
+                        "adPlacementRenderer",
+                        "sparklesWithAsyncCardRenderer",
+                        "promotedVideoRenderer",
+                        "displayAdRenderer",
+                        "compactPromotedItemRenderer",
+                        "bannerPromoRenderer",
+                        "statementBannerRenderer",
+                        "adHeaderRenderer",
+                        "searchPyvRenderer",
+                        "carouselHeaderRenderer" -> {
+                            // Ignore advertisement nodes completely
+                        }
+
                         "videoRenderer",
                         "compactVideoRenderer",
                         "gridVideoRenderer",
@@ -534,6 +772,40 @@ object YoutubeAuthenticatedExtractor {
         return "YouTube Video"
     }
 
+    private fun isAdNode(json: JSONObject): Boolean {
+        val jsonStr = json.toString()
+        if (jsonStr.contains("BADGE_STYLE_TYPE_AD") || jsonStr.contains("BADGE_STYLE_TYPE_SPONSORED") ||
+            jsonStr.contains("LOCKUP_CONTENT_TYPE_AD") || jsonStr.contains("googleadservices") ||
+            jsonStr.contains("/pagead/") || json.optBoolean("isAd", false) || json.has("adSlot")
+        ) {
+            return true
+        }
+        val badges = json.optJSONArray("badges")
+            ?: json.optJSONObject("badges")?.optJSONArray("items")
+        if (badges != null) {
+            val badgesStr = badges.toString().lowercase()
+            if (badgesStr.contains("ad") || badgesStr.contains("sponsored") || badgesStr.contains("promoted")) {
+                return true
+            }
+        }
+        val badgeViewModel = json.optJSONObject("lockupBadgeViewModel")
+            ?: json.optJSONObject("badgeViewModel")
+            ?: json.optJSONObject("adBadge")
+        if (badgeViewModel != null) {
+            val label = (
+                badgeViewModel.optString("label")
+                    .ifEmpty { parseText(badgeViewModel.opt("text")) ?: "" }
+                ).lowercase()
+            val style = badgeViewModel.optString("badgeStyle").lowercase()
+            if (label == "ad" || label == "sponsored" || label == "promoted" || label.contains("anzeige") ||
+                label.contains("publicidad") || style.contains("ad") || style.contains("sponsored")
+            ) {
+                return true
+            }
+        }
+        return false
+    }
+
     private fun extractUploader(json: JSONObject): Pair<String, String> {
         var uploaderName = json.optString("channelTitle").takeIf { it.isNotEmpty() }
             ?: json.optString("uploaderName").takeIf { it.isNotEmpty() } ?: ""
@@ -579,32 +851,41 @@ object YoutubeAuthenticatedExtractor {
                 val url = parseBrowseEndpoint(ep)
                 if (url.isNotEmpty()) uploaderUrl = url
             }
-            if (uploaderName.isEmpty()) {
-                val parsed = parseText(bylineObj)
-                if (!parsed.isNullOrEmpty()) {
-                    val lower = parsed.lowercase()
-                    if (uploaderUrl.isNotEmpty() || (!lower.contains("view") && !lower.contains("watching") && !lower.contains("ago"))) {
+            val parsed = parseText(bylineObj)
+            if (!parsed.isNullOrEmpty()) {
+                val lower = parsed.lowercase()
+                if (!lower.contains("view") && !lower.contains("watching") && !lower.contains("ago") &&
+                    !lower.contains("streamed") && !lower.contains("premiered") && !lower.contains("subscribers")
+                ) {
+                    if (uploaderName.isEmpty() || uploaderName == "YouTube" || uploaderName.startsWith("@")) {
                         uploaderName = parsed
                     }
                 }
             }
         }
 
-        val metadataObj = json.optJSONObject("metadata")?.optJSONObject("lockupMetadataViewModel")
+        val lockupMeta = json.optJSONObject("metadata")?.optJSONObject("lockupMetadataViewModel")
             ?: json.optJSONObject("lockupMetadataViewModel")
             ?: json.optJSONObject("metadata")
             ?: json.optJSONObject("lockupMetadata")
             ?: json.optJSONObject("contentMetadata")
-        val metadataLines = metadataObj?.optJSONArray("metadataLines")
-            ?: metadataObj?.optJSONArray("metadataRows")
-            ?: metadataObj?.optJSONArray("metadataParts")
-            ?: metadataObj?.optJSONArray("items")
+
+        val contentMeta = lockupMeta?.optJSONObject("metadata")?.optJSONObject("contentMetadataViewModel")
+            ?: json.optJSONObject("lockupMetadataViewModel")?.optJSONObject("metadata")?.optJSONObject("contentMetadataViewModel")
+            ?: json.optJSONObject("contentMetadataViewModel")
+
+        val metadataLines = contentMeta?.optJSONArray("metadataRows")
+            ?: lockupMeta?.optJSONArray("metadataLines")
+            ?: lockupMeta?.optJSONArray("metadataRows")
+            ?: lockupMeta?.optJSONArray("metadataParts")
+            ?: lockupMeta?.optJSONArray("items")
             ?: json.optJSONArray("metadataLines")
 
         if (metadataLines != null && metadataLines.length() > 0) {
             for (i in 0 until metadataLines.length()) {
                 val lineObj = metadataLines.optJSONObject(i) ?: continue
-                val lineItems = lineObj.optJSONArray("lineItems")
+                val lineItems = lineObj.optJSONArray("metadataParts")
+                    ?: lineObj.optJSONArray("lineItems")
                     ?: lineObj.optJSONArray("items")
                     ?: lineObj.optJSONArray("parts")
 
@@ -623,26 +904,27 @@ object YoutubeAuthenticatedExtractor {
                         val itemText = parseText(itemObj.opt("text") ?: itemObj)
                         if (!itemText.isNullOrEmpty()) {
                             val lower = itemText.lowercase()
-                            if (itemUrl.isNotEmpty() && uploaderName.isEmpty()) {
-                                uploaderName = itemText
-                            } else if (uploaderName.isEmpty() &&
-                                !lower.contains("view") && !lower.contains("watching") &&
+                            if (!lower.contains("view") && !lower.contains("watching") &&
                                 !lower.contains("ago") && !lower.contains("streamed") &&
                                 !lower.contains("premiered") && !lower.contains("subscribers")
                             ) {
-                                uploaderName = itemText
+                                if (uploaderName.isEmpty() || uploaderName == "YouTube" || (uploaderName.startsWith("@") && !itemText.startsWith("@"))) {
+                                    uploaderName = itemText
+                                }
                             }
                         }
                     }
                 } else {
                     val lineText = parseText(lineObj)
-                    if (!lineText.isNullOrEmpty() && uploaderName.isEmpty()) {
+                    if (!lineText.isNullOrEmpty()) {
                         val lower = lineText.lowercase()
                         if (!lower.contains("view") && !lower.contains("watching") &&
                             !lower.contains("ago") && !lower.contains("streamed") &&
                             !lower.contains("premiered") && !lower.contains("subscribers")
                         ) {
-                            uploaderName = lineText
+                            if (uploaderName.isEmpty() || uploaderName == "YouTube" || (uploaderName.startsWith("@") && !lineText.startsWith("@"))) {
+                                uploaderName = lineText
+                            }
                         }
                     }
                 }
@@ -926,6 +1208,7 @@ object YoutubeAuthenticatedExtractor {
     }
 
     private fun parseVideoRenderer(json: JSONObject): StreamInfoItem? {
+        if (isAdNode(json)) return null
         val videoId = extractVideoId(json) ?: return null
 
         var itemFromExtractor: StreamInfoItem? = null
@@ -990,7 +1273,9 @@ object YoutubeAuthenticatedExtractor {
             }
         }
 
-        if (item.uploaderName.isNullOrEmpty() || item.uploaderName == "YouTube") {
+        if (!uploaderName.isNullOrEmpty() && uploaderName != "YouTube" && (!uploaderName.startsWith("@") || item.uploaderName.isNullOrEmpty() || item.uploaderName == "YouTube" || item.uploaderName.startsWith("@"))) {
+            item.uploaderName = uploaderName
+        } else if (item.uploaderName.isNullOrEmpty() || item.uploaderName == "YouTube") {
             item.uploaderName = uploaderName
         }
         if (item.uploaderName.isNullOrEmpty() || item.uploaderName == "YouTube") {
@@ -1034,9 +1319,10 @@ object YoutubeAuthenticatedExtractor {
 
     private fun parseLockupViewModel(json: JSONObject): StreamInfoItem? {
         val lockup = json.optJSONObject("lockupViewModel") ?: json
+        if (isAdNode(json) || isAdNode(lockup)) return null
         val contentType = lockup.optString("contentType").ifEmpty { json.optString("contentType") }
-        if (contentType == "LOCKUP_CONTENT_TYPE_SHORTS") {
-            return null // Ignore Shorts
+        if (contentType == "LOCKUP_CONTENT_TYPE_SHORTS" || contentType == "LOCKUP_CONTENT_TYPE_AD") {
+            return null // Ignore Shorts or Ads
         }
 
         val contentId = extractVideoId(json) ?: return null
@@ -1106,7 +1392,9 @@ object YoutubeAuthenticatedExtractor {
             }
         }
 
-        if (item.uploaderName.isNullOrEmpty() || item.uploaderName == "YouTube") {
+        if (!uploaderName.isNullOrEmpty() && uploaderName != "YouTube" && (!uploaderName.startsWith("@") || item.uploaderName.isNullOrEmpty() || item.uploaderName == "YouTube" || item.uploaderName.startsWith("@"))) {
+            item.uploaderName = uploaderName
+        } else if (item.uploaderName.isNullOrEmpty() || item.uploaderName == "YouTube") {
             item.uploaderName = uploaderName
         }
         if (item.uploaderName.isNullOrEmpty() || item.uploaderName == "YouTube") {

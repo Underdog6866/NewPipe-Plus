@@ -119,6 +119,12 @@ class SubscriptionManager(context: Context) {
         subscriptionTable.insert(subscriptionEntity)
     }
 
+    fun upsertSubscriptions(entities: List<SubscriptionEntity>): Completable {
+        return Completable.fromAction {
+            subscriptionTable.upsertAll(entities)
+        }.subscribeOn(Schedulers.io())
+    }
+
     fun deleteSubscription(subscriptionEntity: SubscriptionEntity) {
         subscriptionTable.delete(subscriptionEntity)
     }

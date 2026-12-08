@@ -20,6 +20,8 @@ import com.google.android.material.snackbar.Snackbar;
 import org.reactivestreams.Subscriber;
 import org.reactivestreams.Subscription;
 import org.schabi.newpipe.R;
+import org.schabi.newpipe.account.AccountHelper;
+import org.schabi.newpipe.authenticated.YoutubeAuthenticatedExtractor;
 import org.schabi.newpipe.database.LocalItem;
 import org.schabi.newpipe.database.stream.StreamStatisticsEntry;
 import org.schabi.newpipe.database.stream.model.StreamEntity;
@@ -53,10 +55,16 @@ import io.reactivex.rxjava3.disposables.Disposable;
 public class StatisticsPlaylistFragment
         extends BaseLocalListFragment<List<StreamStatisticsEntry>, Void>
         implements PlaylistControlViewHolder {
+    public enum HistorySourceMode {
+        LOCAL,
+        YOUTUBE
+    }
+
     private final CompositeDisposable disposables = new CompositeDisposable();
     @State
     Parcelable itemsListState;
     private StatisticSortMode sortMode = StatisticSortMode.LAST_PLAYED;
+    private HistorySourceMode sourceMode = HistorySourceMode.LOCAL;
 
     private StatisticPlaylistControlBinding headerBinding;
     private PlaylistControlBinding playlistControlBinding;
@@ -89,6 +97,9 @@ public class StatisticsPlaylistFragment
     public void onCreate(final Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         recordManager = new HistoryRecordManager(getContext());
+        if (AccountHelper.isYoutubeLoggedIn()) {
+            sourceMode = HistorySourceMode.YOUTUBE;
+        }
     }
 
     @Override
@@ -176,9 +187,34 @@ public class StatisticsPlaylistFragment
     @Override
     public void startLoading(final boolean forceLoad) {
         super.startLoading(forceLoad);
-        recordManager.getStreamStatistics()
-                .observeOn(AndroidSchedulers.mainThread())
-                .subscribe(getHistoryObserver());
+        if (sourceMode == HistorySourceMode.YOUTUBE && AccountHelper.isYoutubeLoggedIn()) {
+            showLoading();
+            disposables.add(
+                    YoutubeAuthenticatedExtractor.getWatchHistory()
+                            .observeOn(AndroidSchedulers.mainThread())
+                            .subscribe(
+                                    streamItems -> {
+                                        final List<StreamStatisticsEntry> entries =
+                                                new ArrayList<>();
+                                        final java.time.OffsetDateTime now =
+                                                java.time.OffsetDateTime.now();
+                                        for (int i = 0; i < streamItems.size(); i++) {
+                                            entries.add(StreamStatisticsEntry.fromStreamInfoItem(
+                                                    streamItems.get(i),
+                                                    now.minusSeconds(i * 10L),
+                                                    -1L));
+                                        }
+                                        handleResult(entries);
+                                    },
+                                    error -> showError(new ErrorInfo(error,
+                                            UserAction.SOMETHING_ELSE, "YouTube Watch History"))
+                            )
+            );
+        } else {
+            recordManager.getStreamStatistics()
+                    .observeOn(AndroidSchedulers.mainThread())
+                    .subscribe(getHistoryObserver());
+        }
     }
 
     ///////////////////////////////////////////////////////////////////////////
@@ -277,8 +313,39 @@ public class StatisticsPlaylistFragment
         PlayButtonHelper.initPlaylistControlClickListener(activity, playlistControlBinding, this);
 
         headerBinding.sortButton.setOnClickListener(view -> toggleSortMode());
+        updateSourceButtonUI();
+        headerBinding.sourceButton.setOnClickListener(view -> toggleSourceMode());
 
         hideLoading();
+    }
+
+    private void toggleSourceMode() {
+        if (!AccountHelper.isYoutubeLoggedIn()) {
+            Toast.makeText(requireContext(),
+                    "Sign in to YouTube in Settings to view YouTube Account History",
+                    Toast.LENGTH_SHORT).show();
+            return;
+        }
+        if (sourceMode == HistorySourceMode.LOCAL) {
+            sourceMode = HistorySourceMode.YOUTUBE;
+        } else {
+            sourceMode = HistorySourceMode.LOCAL;
+        }
+        updateSourceButtonUI();
+        startLoading(true);
+    }
+
+    private void updateSourceButtonUI() {
+        if (headerBinding == null) {
+            return;
+        }
+        if (sourceMode == HistorySourceMode.YOUTUBE) {
+            headerBinding.sourceButtonText.setText("YouTube History");
+            headerBinding.sourceButtonIcon.setImageResource(R.drawable.ic_home);
+        } else {
+            headerBinding.sourceButtonText.setText("Local History");
+            headerBinding.sourceButtonIcon.setImageResource(R.drawable.ic_history);
+        }
     }
 
     ///////////////////////////////////////////////////////////////////////////

@@ -52,6 +52,8 @@ import org.schabi.newpipe.fragments.list.comments.CommentRepliesFragment;
 import org.schabi.newpipe.fragments.list.kiosk.KioskFragment;
 import org.schabi.newpipe.fragments.list.playlist.PlaylistFragment;
 import org.schabi.newpipe.fragments.list.search.SearchFragment;
+import org.schabi.newpipe.fragments.list.youtube.YoutubeHomeFragment;
+import org.schabi.newpipe.local.youtube.YoutubeHomeViewModel.FeedType;
 import org.schabi.newpipe.local.bookmark.BookmarkFragment;
 import org.schabi.newpipe.local.feed.FeedFragment;
 import org.schabi.newpipe.local.history.StatisticsPlaylistFragment;
@@ -581,6 +583,21 @@ public final class NavigationHelper {
     public static void openSubscriptionFragment(final FragmentManager fragmentManager) {
         defaultTransaction(fragmentManager)
                 .replace(R.id.fragment_holder, new SubscriptionFragment())
+                .addToBackStack(null)
+                .commit();
+    }
+
+    public static void openYoutubeHomeFragment(final FragmentManager fragmentManager) {
+        defaultTransaction(fragmentManager)
+                .replace(R.id.fragment_holder, YoutubeHomeFragment.newInstance())
+                .addToBackStack(null)
+                .commit();
+    }
+
+    public static void openYoutubeHomeFragment(final FragmentManager fragmentManager,
+                                                final FeedType feedType) {
+        defaultTransaction(fragmentManager)
+                .replace(R.id.fragment_holder, YoutubeHomeFragment.newInstance(feedType))
                 .addToBackStack(null)
                 .commit();
     }

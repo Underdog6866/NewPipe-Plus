@@ -55,5 +55,21 @@ data class StreamStatisticsEntry(
     companion object {
         const val STREAM_LATEST_DATE = "latestAccess"
         const val STREAM_WATCH_COUNT = "watchCount"
+
+        @JvmStatic
+        @JvmOverloads
+        fun fromStreamInfoItem(
+            item: StreamInfoItem,
+            latestAccessDate: OffsetDateTime = OffsetDateTime.now(),
+            streamId: Long = -1L
+        ): StreamStatisticsEntry {
+            return StreamStatisticsEntry(
+                streamEntity = StreamEntity(item),
+                progressMillis = 0L,
+                streamId = streamId,
+                latestAccessDate = latestAccessDate,
+                watchCount = 1L
+            )
+        }
     }
 }

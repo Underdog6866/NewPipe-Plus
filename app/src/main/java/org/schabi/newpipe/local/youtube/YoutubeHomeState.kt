@@ -15,7 +15,8 @@ sealed class YoutubeHomeState {
         val items: List<StreamInfoItem>,
         val oldestUpdate: OffsetDateTime?,
         val notLoadedCount: Long,
-        val itemsErrors: List<Throwable>
+        val itemsErrors: List<Throwable>,
+        val isLoadingMore: Boolean = false
     ) : YoutubeHomeState()
 
     data class ErrorState(
