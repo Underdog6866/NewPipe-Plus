@@ -64,7 +64,11 @@ class YoutubeHomeItem(
         val context = viewBinding.root.context
         val details = buildString {
             if (streamInfoItem.viewCount >= 0) {
-                append(Localization.localizeViewCount(context, streamInfoItem.viewCount))
+                if (StreamTypeUtil.isLiveStream(streamInfoItem.streamType)) {
+                    append(Localization.shortWatchingCount(context, streamInfoItem.viewCount))
+                } else {
+                    append(Localization.shortViewCount(context, streamInfoItem.viewCount))
+                }
             }
             if (!streamInfoItem.textualUploadDate.isNullOrEmpty()) {
                 if (isNotEmpty()) append(" • ")
