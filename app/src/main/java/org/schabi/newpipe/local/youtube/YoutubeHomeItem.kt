@@ -22,12 +22,38 @@ class YoutubeHomeItem(
     }
 
     override fun bind(viewBinding: ListStreamCardItemBinding, position: Int) {
-        viewBinding.itemVideoTitleView.text = streamInfoItem.name
+        var title = streamInfoItem.name
+        if (title.contains("\\")) {
+            title = title.replace("\\\"", "\"").replace("\\\\", "\\").replace("\\/", "/")
+        }
+        if (title == "\\" || title.isBlank()) {
+            title = "YouTube Video"
+        }
+        viewBinding.itemVideoTitleView.text = title
 
-        val uploader = if (!streamInfoItem.uploaderName.isNullOrEmpty()) {
-            streamInfoItem.uploaderName
-        } else {
-            "YouTube"
+        var uploader = when {
+            !streamInfoItem.uploaderName.isNullOrEmpty() && streamInfoItem.uploaderName != "YouTube" && streamInfoItem.uploaderName != "\\" -> streamInfoItem.uploaderName
+
+            !streamInfoItem.uploaderUrl.isNullOrEmpty() && streamInfoItem.uploaderUrl.contains("/@") -> {
+                val raw = streamInfoItem.uploaderUrl.substringAfter("/@").substringBefore("/").substringBefore("?")
+                "@" + try {
+                    java.net.URLDecoder.decode(raw, "UTF-8")
+                } catch (e: Exception) {
+                    raw
+                }
+            }
+
+            !streamInfoItem.uploaderUrl.isNullOrEmpty() && streamInfoItem.uploaderUrl.contains("/channel/") -> streamInfoItem.uploaderUrl.substringAfter("/channel/").substringBefore("/").substringBefore("?")
+
+            streamInfoItem.name.contains(" | ") -> streamInfoItem.name.substringAfterLast(" | ").trim()
+
+            else -> "YouTube"
+        }
+        if (uploader.contains("\\")) {
+            uploader = uploader.replace("\\\"", "\"").replace("\\\\", "\\").replace("\\/", "/")
+        }
+        if (uploader == "\\") {
+            uploader = "YouTube"
         }
         viewBinding.itemUploaderView.text = uploader
         viewBinding.itemUploaderView.visibility = View.VISIBLE
@@ -45,8 +71,15 @@ class YoutubeHomeItem(
                 append(streamInfoItem.textualUploadDate)
             }
         }
-        viewBinding.itemAdditionalDetails.text = if (details.isNotEmpty()) details else "YouTube"
-        viewBinding.itemAdditionalDetails.visibility = View.VISIBLE
+        if (details.isNotEmpty()) {
+            viewBinding.itemAdditionalDetails.text = details
+            viewBinding.itemAdditionalDetails.visibility = View.VISIBLE
+        } else if (!streamInfoItem.uploaderName.isNullOrEmpty()) {
+            viewBinding.itemAdditionalDetails.visibility = View.GONE
+        } else {
+            viewBinding.itemAdditionalDetails.text = "YouTube"
+            viewBinding.itemAdditionalDetails.visibility = View.VISIBLE
+        }
 
         val isMembership = streamInfoItem.contentAvailability == ContentAvailability.MEMBERSHIP
         viewBinding.itemMembershipBadge.visibility = if (isMembership) View.VISIBLE else View.GONE
