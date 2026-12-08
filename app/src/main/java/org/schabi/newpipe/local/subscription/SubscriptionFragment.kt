@@ -22,6 +22,7 @@ import com.xwray.groupie.Group
 import com.xwray.groupie.GroupAdapter
 import com.xwray.groupie.Section
 import com.xwray.groupie.viewbinding.GroupieViewHolder
+import io.reactivex.rxjava3.android.schedulers.AndroidSchedulers
 import io.reactivex.rxjava3.disposables.CompositeDisposable
 import org.schabi.newpipe.R
 import org.schabi.newpipe.account.AccountHelper
@@ -47,6 +48,7 @@ import org.schabi.newpipe.local.subscription.item.FeedGroupCarouselItem
 import org.schabi.newpipe.local.subscription.item.GroupsHeader
 import org.schabi.newpipe.local.subscription.item.Header
 import org.schabi.newpipe.local.subscription.item.ImportSubscriptionsHintPlaceholderItem
+import org.schabi.newpipe.local.youtube.YoutubeHomeItem
 import org.schabi.newpipe.util.NavigationHelper
 import org.schabi.newpipe.util.OnClickGesture
 import org.schabi.newpipe.util.ServiceHelper
@@ -201,6 +203,8 @@ class SubscriptionFragment : BaseStateFragment<SubscriptionState>() {
     // Fragment Views
     // ////////////////////////////////////////////////////////////////////////
 
+    private var isVideosMixedMode = false
+
     override fun initViews(rootView: View, savedInstanceState: Bundle?) {
         super.initViews(rootView, savedInstanceState)
         _binding = FragmentSubscriptionBinding.bind(rootView)
@@ -211,6 +215,15 @@ class SubscriptionFragment : BaseStateFragment<SubscriptionState>() {
         }
         binding.itemsList.adapter = groupAdapter
         binding.itemsList.itemAnimator = null
+
+        groupAdapter.setOnItemLongClickListener { item, _ ->
+            if (item is YoutubeHomeItem) {
+                showInfoItemDialog(item.streamInfoItem)
+                true
+            } else {
+                false
+            }
+        }
 
         viewModel = ViewModelProvider(this)[SubscriptionViewModel::class.java]
         if (AccountHelper.isYoutubeLoggedIn()) {
@@ -271,7 +284,9 @@ class SubscriptionFragment : BaseStateFragment<SubscriptionState>() {
                 title = getString(R.string.feed_groups_header_title),
                 onSortClicked = ::openReorderDialog,
                 onToggleListViewModeClicked = ::toggleListViewMode,
-                listViewMode = viewModel.getListViewMode()
+                onToggleFeedModeClicked = ::toggleFeedMode,
+                listViewMode = viewModel.getListViewMode(),
+                isVideosMixedMode = isVideosMixedMode
             )
 
             add(Section(feedGroupsSortMenuItem, listOf(feedGroupsCarousel)))
@@ -279,15 +294,25 @@ class SubscriptionFragment : BaseStateFragment<SubscriptionState>() {
             groupAdapter.add(this)
         }
 
-        subscriptionsSection.setPlaceholder(ImportSubscriptionsHintPlaceholderItem())
-        subscriptionsSection.setHideWhenEmpty(true)
+        if (!isVideosMixedMode) {
+            subscriptionsSection.setPlaceholder(ImportSubscriptionsHintPlaceholderItem())
+            subscriptionsSection.setHideWhenEmpty(true)
 
-        groupAdapter.add(
-            Section(
-                Header(getString(R.string.tab_subscriptions)),
-                listOf(subscriptionsSection)
+            groupAdapter.add(
+                Section(
+                    Header(getString(R.string.tab_subscriptions)),
+                    listOf(subscriptionsSection)
+                )
             )
-        )
+        }
+    }
+
+    private fun toggleFeedMode() {
+        if (isVideosMixedMode) {
+            showChannelsView()
+        } else {
+            showVideosMixedView()
+        }
     }
 
     private fun toggleListViewMode() {
@@ -349,8 +374,67 @@ class SubscriptionFragment : BaseStateFragment<SubscriptionState>() {
         override fun held(selectedItem: ChannelInfoItem) = showLongTapDialog(selectedItem)
     }
 
+    private fun showInfoItemDialog(item: org.schabi.newpipe.extractor.stream.StreamInfoItem) {
+        val context = context ?: return
+        val activity = activity ?: return
+        try {
+            org.schabi.newpipe.info_list.dialog.InfoItemDialog.Builder(activity, context, this, item).create().show()
+        } catch (e: Exception) {
+            org.schabi.newpipe.info_list.dialog.InfoItemDialog.Builder.reportErrorDuringInitialization(e, item)
+        }
+    }
+
+    private fun showChannelsView() {
+        isVideosMixedMode = false
+        setupInitialLayout()
+        viewModel.stateLiveData.value?.let(this::handleResult)
+    }
+
+    private fun showVideosMixedView(forceRefresh: Boolean = false) {
+        isVideosMixedMode = true
+        setupInitialLayout()
+        showLoading()
+
+        disposables.add(
+            viewModel.getMixedFeedItems(forceRefresh)
+                .observeOn(AndroidSchedulers.mainThread())
+                .subscribe({ items ->
+                    hideLoading()
+                    if (items.isEmpty()) {
+                        showEmptyState()
+                    } else {
+                        items.forEach { streamItem ->
+                            groupAdapter.add(
+                                YoutubeHomeItem(
+                                    streamItem,
+                                    onItemClick = { clickedItem ->
+                                        NavigationHelper.openVideoDetailFragment(
+                                            requireContext(),
+                                            fm,
+                                            clickedItem.serviceId,
+                                            clickedItem.url,
+                                            clickedItem.name,
+                                            null,
+                                            false
+                                        )
+                                    },
+                                    onItemLongClick = { longClickedItem ->
+                                        showInfoItemDialog(longClickedItem)
+                                    }
+                                )
+                            )
+                        }
+                    }
+                }, { error ->
+                    hideLoading()
+                    showError(ErrorInfo(error, UserAction.SOMETHING_ELSE, "Mixed Subscriptions Feed"))
+                })
+        )
+    }
+
     override fun handleResult(result: SubscriptionState) {
         super.handleResult(result)
+        if (isVideosMixedMode) return
 
         when (result) {
             is SubscriptionState.LoadedState -> {

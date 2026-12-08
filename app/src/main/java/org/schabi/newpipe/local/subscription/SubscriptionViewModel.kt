@@ -73,6 +73,30 @@ class SubscriptionViewModel(application: Application) : AndroidViewModel(applica
         disposables.dispose()
     }
 
+    private var cachedMixedFeedItems: List<org.schabi.newpipe.extractor.stream.StreamInfoItem>? = null
+
+    @JvmOverloads
+    fun getMixedFeedItems(forceRefresh: Boolean = false): io.reactivex.rxjava3.core.Single<List<org.schabi.newpipe.extractor.stream.StreamInfoItem>> {
+        val cached = cachedMixedFeedItems
+        if (!forceRefresh && cached != null && cached.isNotEmpty()) {
+            return io.reactivex.rxjava3.core.Single.just(cached)
+        }
+
+        if (AccountHelper.isYoutubeLoggedIn()) {
+            return YoutubeAuthenticatedExtractor.getSubscriptions()
+                .doOnSuccess { items -> cachedMixedFeedItems = items }
+        }
+
+        return feedDatabaseManager.getStreams(
+            groupId = org.schabi.newpipe.database.feed.model.FeedGroupEntity.GROUP_ALL_ID,
+            includePlayedStreams = true,
+            includePartiallyPlayedStreams = true,
+            includeFutureStreams = true
+        ).map { list -> list.map { it.stream.toStreamInfoItem() } }
+            .switchIfEmpty(io.reactivex.rxjava3.core.Single.just(emptyList()))
+            .subscribeOn(Schedulers.io())
+    }
+
     @JvmOverloads
     fun downloadAccountSubscriptions(
         onSuccess: ((Int) -> Unit)? = null,

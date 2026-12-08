@@ -21,6 +21,15 @@
         tools:text="Header" />
 
     <ImageButton
+        android:id="@+id/header_toggle_feed_mode"
+        android:layout_width="48dp"
+        android:layout_height="48dp"
+        android:background="?attr/selectableItemBackgroundBorderless"
+        android:contentDescription="@string/tab_subscriptions"
+        android:padding="8dp"
+        android:src="@drawable/ic_subscriptions" />
+
+    <ImageButton
         android:id="@+id/header_toggle_view_mode"
         android:layout_width="48dp"
         android:layout_height="48dp"

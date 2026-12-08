@@ -7,7 +7,6 @@ import android.view.ViewGroup
 import androidx.lifecycle.ViewModelProvider
 import androidx.recyclerview.widget.GridLayoutManager
 import androidx.recyclerview.widget.RecyclerView
-import com.google.android.material.tabs.TabLayout
 import com.xwray.groupie.GroupieAdapter
 import org.schabi.newpipe.databinding.FragmentYoutubeHomeBinding
 import org.schabi.newpipe.fragments.BaseStateFragment
@@ -58,13 +57,19 @@ class YoutubeHomeFragment : BaseStateFragment<YoutubeHomeState>() {
                     )
                 }
             }
+            setOnItemLongClickListener { item, _ ->
+                if (item is YoutubeHomeItem) {
+                    showInfoItemDialog(item.streamInfoItem)
+                    true
+                } else {
+                    false
+                }
+            }
         }
 
         binding.itemsList.apply {
             adapter = groupAdapter
-            layoutManager = GridLayoutManager(requireContext(), getGridSpanCountStreams(requireContext())).apply {
-                spanSizeLookup = groupAdapter.spanSizeLookup
-            }
+            layoutManager = androidx.recyclerview.widget.LinearLayoutManager(requireContext())
             addOnScrollListener(object : OnScrollBelowItemsListener() {
                 override fun onScrolledDown(recyclerView: RecyclerView?) {
                     viewModel.loadMoreContent()
@@ -76,29 +81,16 @@ class YoutubeHomeFragment : BaseStateFragment<YoutubeHomeState>() {
             viewModel.loadContent()
         }
 
-        binding.tabLayoutFeed.addOnTabSelectedListener(object : TabLayout.OnTabSelectedListener {
-            override fun onTabSelected(tab: TabLayout.Tab?) {
-                when (tab?.position) {
-                    0 -> viewModel.setFeedType(FeedType.RECOMMENDATIONS)
-                    1 -> viewModel.setFeedType(FeedType.SUBSCRIPTIONS)
-                }
-            }
+        viewModel.setFeedType(FeedType.RECOMMENDATIONS)
+    }
 
-            override fun onTabUnselected(tab: TabLayout.Tab?) {}
-            override fun onTabReselected(tab: TabLayout.Tab?) {
-                viewModel.loadContent()
-            }
-        })
-
-        val initialFeedTypeOrdinal = arguments?.getInt(ARG_FEED_TYPE, FeedType.RECOMMENDATIONS.ordinal)
-            ?: FeedType.RECOMMENDATIONS.ordinal
-        val initialFeedType = FeedType.entries.toTypedArray().getOrElse(initialFeedTypeOrdinal) { FeedType.RECOMMENDATIONS }
-
-        val tabToSelect = binding.tabLayoutFeed.getTabAt(initialFeedType.ordinal)
-        if (tabToSelect != null && binding.tabLayoutFeed.selectedTabPosition != initialFeedType.ordinal) {
-            tabToSelect.select()
-        } else {
-            viewModel.setFeedType(initialFeedType)
+    private fun showInfoItemDialog(item: org.schabi.newpipe.extractor.stream.StreamInfoItem) {
+        val context = context ?: return
+        val activity = activity ?: return
+        try {
+            org.schabi.newpipe.info_list.dialog.InfoItemDialog.Builder(activity, context, this, item).create().show()
+        } catch (e: Exception) {
+            org.schabi.newpipe.info_list.dialog.InfoItemDialog.Builder.reportErrorDuringInitialization(e, item)
         }
     }
 
@@ -113,19 +105,25 @@ class YoutubeHomeFragment : BaseStateFragment<YoutubeHomeState>() {
                 if (result.items.isEmpty()) {
                     showEmptyState()
                 } else {
-                    result.items.forEach {
+                    result.items.forEach { streamItem ->
                         groupAdapter.add(
-                            YoutubeHomeItem(it) { item ->
-                                NavigationHelper.openVideoDetailFragment(
-                                    requireContext(),
-                                    requireActivity().supportFragmentManager,
-                                    item.serviceId,
-                                    item.url,
-                                    item.name,
-                                    null,
-                                    false
-                                )
-                            }
+                            YoutubeHomeItem(
+                                streamItem,
+                                onItemClick = { item ->
+                                    NavigationHelper.openVideoDetailFragment(
+                                        requireContext(),
+                                        requireActivity().supportFragmentManager,
+                                        item.serviceId,
+                                        item.url,
+                                        item.name,
+                                        null,
+                                        false
+                                    )
+                                },
+                                onItemLongClick = { item ->
+                                    showInfoItemDialog(item)
+                                }
+                            )
                         )
                     }
                 }

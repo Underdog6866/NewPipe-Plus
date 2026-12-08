@@ -3,25 +3,27 @@ package org.schabi.newpipe.local.youtube
 import android.view.View
 import com.xwray.groupie.viewbinding.BindableItem
 import org.schabi.newpipe.R
-import org.schabi.newpipe.databinding.ListStreamCardItemBinding
+import org.schabi.newpipe.databinding.ListStreamItemBinding
 import org.schabi.newpipe.extractor.stream.ContentAvailability
 import org.schabi.newpipe.extractor.stream.StreamInfoItem
 import org.schabi.newpipe.util.Localization
 import org.schabi.newpipe.util.StreamTypeUtil
 import org.schabi.newpipe.util.image.CoilHelper
 
-class YoutubeHomeItem(
+class YoutubeHomeItem @JvmOverloads constructor(
     val streamInfoItem: StreamInfoItem,
-    val onItemClick: (StreamInfoItem) -> Unit
-) : BindableItem<ListStreamCardItemBinding>() {
+    val onItemClick: (StreamInfoItem) -> Unit,
+    val onItemLongClick: ((StreamInfoItem) -> Unit)? = null,
+    val layoutRes: Int = R.layout.list_stream_item
+) : BindableItem<ListStreamItemBinding>() {
 
-    override fun getLayout(): Int = R.layout.list_stream_card_item
+    override fun getLayout(): Int = layoutRes
 
-    override fun initializeViewBinding(view: View): ListStreamCardItemBinding {
-        return ListStreamCardItemBinding.bind(view)
+    override fun initializeViewBinding(view: View): ListStreamItemBinding {
+        return ListStreamItemBinding.bind(view)
     }
 
-    override fun bind(viewBinding: ListStreamCardItemBinding, position: Int) {
+    override fun bind(viewBinding: ListStreamItemBinding, position: Int) {
         var title = streamInfoItem.name
         if (title.contains("\\")) {
             title = title.replace("\\\"", "\"").replace("\\\\", "\\").replace("\\/", "/")
@@ -100,6 +102,14 @@ class YoutubeHomeItem(
 
         viewBinding.root.setOnClickListener {
             onItemClick(streamInfoItem)
+        }
+        viewBinding.root.setOnLongClickListener {
+            if (onItemLongClick != null) {
+                onItemLongClick.invoke(streamInfoItem)
+                true
+            } else {
+                false
+            }
         }
     }
 }

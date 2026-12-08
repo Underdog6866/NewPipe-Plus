@@ -330,8 +330,7 @@ object YoutubeAuthenticatedExtractor {
         val avatarUrl = thumbnails.firstOrNull()?.url ?: ""
         val description = parseText(json.opt("descriptionSnippet")) ?: ""
 
-        val subText = parseText(json.opt("subscriberCountText"))
-        val subCount = if (!subText.isNullOrEmpty()) parseViewCount(subText) else null
+        val subCount = extractSubscriberCount(json)
 
         if (name.isEmpty() || name == "YouTube") {
             if (url.contains("/@")) {
@@ -374,13 +373,14 @@ object YoutubeAuthenticatedExtractor {
 
         val thumbnails = extractThumbnails(lockup, "")
         val avatarUrl = thumbnails.firstOrNull()?.url ?: ""
+        val subCount = extractSubscriberCount(lockup)
 
         return SubscriptionEntity(
             serviceId = serviceId,
             url = finalUrl,
             name = name,
             avatarUrl = avatarUrl,
-            subscriberCount = null,
+            subscriberCount = subCount,
             description = ""
         )
     }
@@ -1544,6 +1544,106 @@ object YoutubeAuthenticatedExtractor {
                 } else if (lower.contains("m views") || lower.contains("m watching")) {
                     1_000_000.0
                 } else if (lower.contains("b views") || lower.contains("b watching")) {
+                    1_000_000_000.0
+                } else {
+                    1.0
+                }
+            }
+        }
+        return (number * multiplier).toLong()
+    }
+
+    private fun extractSubscriberCount(json: JSONObject): Long? {
+        val candidates = listOfNotNull(
+            json.opt("subscriberCountText"),
+            json.opt("shortSubscriberCountText"),
+            json.opt("subtitle"),
+            json.optJSONObject("metadata")?.optJSONObject("lockupMetadataViewModel")?.opt("subtitle"),
+            json.optJSONObject("lockupMetadataViewModel")?.opt("subtitle")
+        )
+
+        for (candidate in candidates) {
+            val text = parseText(candidate)
+            if (!text.isNullOrEmpty()) {
+                val count = parseSubscriberCount(text)
+                if (count >= 0) return count
+            }
+        }
+
+        val metadataObj = json.optJSONObject("metadata")?.optJSONObject("lockupMetadataViewModel")
+            ?: json.optJSONObject("lockupMetadataViewModel")
+            ?: json.optJSONObject("metadata")
+            ?: json.optJSONObject("lockupMetadata")
+            ?: json.optJSONObject("contentMetadata")
+        val contentMetadataObj = metadataObj?.optJSONObject("metadata")?.optJSONObject("contentMetadataViewModel")
+            ?: json.optJSONObject("lockupMetadataViewModel")?.optJSONObject("metadata")?.optJSONObject("contentMetadataViewModel")
+            ?: json.optJSONObject("contentMetadataViewModel")
+        val metadataLines = contentMetadataObj?.optJSONArray("metadataRows")
+            ?: metadataObj?.optJSONArray("metadataRows")
+            ?: metadataObj?.optJSONArray("metadataLines")
+            ?: metadataObj?.optJSONArray("metadataParts")
+            ?: metadataObj?.optJSONArray("items")
+            ?: json.optJSONArray("metadataLines")
+
+        if (metadataLines != null && metadataLines.length() > 0) {
+            for (i in 0 until metadataLines.length()) {
+                val lineObj = metadataLines.optJSONObject(i) ?: continue
+                val lineItems = lineObj.optJSONArray("metadataParts")
+                    ?: lineObj.optJSONArray("lineItems")
+                    ?: lineObj.optJSONArray("items")
+                    ?: lineObj.optJSONArray("parts")
+
+                if (lineItems != null && lineItems.length() > 0) {
+                    for (j in 0 until lineItems.length()) {
+                        val itemObj = lineItems.optJSONObject(j) ?: continue
+                        val text = parseText(itemObj.opt("text") ?: itemObj) ?: continue
+                        val count = parseSubscriberCount(text)
+                        if (count >= 0) return count
+                    }
+                } else {
+                    val text = parseText(lineObj) ?: continue
+                    val count = parseSubscriberCount(text)
+                    if (count >= 0) return count
+                }
+            }
+        }
+
+        val jsonStr = json.toString()
+        val subMatch = Regex("""([\d.]+\s*[kmbKMB]?\s*(?:subscribers|subscriber|Abonnenten|suscriptores|abonnés|подписчиков|subskrybentów|구독자))""", RegexOption.IGNORE_CASE).find(jsonStr)
+        if (subMatch != null) {
+            val count = parseSubscriberCount(subMatch.groupValues[1])
+            if (count >= 0) return count
+        }
+
+        return null
+    }
+
+    private fun parseSubscriberCount(text: String): Long {
+        if (text.isEmpty()) return -1L
+        val cleaned = text.replace("\u00A0", " ").replace("\u202F", " ").replace(",", "").trim()
+        val lower = cleaned.lowercase()
+        if (lower.contains("no subscribers") || lower.contains("no subscriber")) return 0L
+
+        val subRegex = Regex("""([\d.]+)\s*([kmbKMB])?\s*(?:subscribers|subscriber|Abonnenten|suscriptores|abonnés|подписчиков|subskrybentów|구독자)""", RegexOption.IGNORE_CASE)
+        val match = subRegex.find(cleaned) ?: return -1L
+
+        val numStr = match.groupValues[1]
+        val unit = match.groupValues[2].lowercase()
+
+        val number = numStr.toDoubleOrNull() ?: return -1L
+        val multiplier = when (unit) {
+            "k" -> 1_000.0
+
+            "m" -> 1_000_000.0
+
+            "b" -> 1_000_000_000.0
+
+            else -> {
+                if (lower.contains("k subscribers") || lower.contains("k subscriber") || lower.contains("k abonnenten")) {
+                    1_000.0
+                } else if (lower.contains("m subscribers") || lower.contains("m subscriber") || lower.contains("m abonnenten")) {
+                    1_000_000.0
+                } else if (lower.contains("b subscribers") || lower.contains("b subscriber") || lower.contains("b abonnenten")) {
                     1_000_000_000.0
                 } else {
                     1.0
