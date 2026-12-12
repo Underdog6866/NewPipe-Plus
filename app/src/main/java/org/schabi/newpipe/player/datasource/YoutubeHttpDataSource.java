@@ -46,18 +46,23 @@ import org.schabi.newpipe.DownloaderImpl;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.InterruptedIOException;
-import java.io.OutputStream;
 import java.lang.reflect.Method;
 import java.net.HttpURLConnection;
 import java.net.MalformedURLException;
 import java.net.NoRouteToHostException;
 import java.net.URL;
+import java.security.cert.X509Certificate;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.zip.GZIPInputStream;
+import javax.net.ssl.HttpsURLConnection;
+import javax.net.ssl.SSLContext;
+import javax.net.ssl.SSLSocketFactory;
+import javax.net.ssl.TrustManager;
+import javax.net.ssl.X509TrustManager;
 
 /**
  * An {@link HttpDataSource} that uses Android's {@link HttpURLConnection}, based on
@@ -267,7 +272,6 @@ public final class YoutubeHttpDataSource extends BaseDataSource implements HttpD
 
     private static final String RN_PARAMETER = "&rn=";
     private static final String YOUTUBE_BASE_URL = "https://www.youtube.com";
-    private static final byte[] POST_BODY = new byte[] {0x78, 0};
 
     private final boolean allowCrossProtocolRedirects;
     private final boolean rangeParameterEnabled;
@@ -649,6 +653,12 @@ public final class YoutubeHttpDataSource extends BaseDataSource implements HttpD
             httpURLConnection.setRequestProperty(property.getKey(), property.getValue());
         }
 
+        final String cookies = DownloaderImpl.getInstance().getCookies(requestUrl);
+        if (cookies != null && !cookies.isEmpty()
+                && httpURLConnection.getRequestProperty("Cookie") == null) {
+            httpURLConnection.setRequestProperty("Cookie", cookies);
+        }
+
         if (!rangeParameterEnabled) {
             final String rangeHeader = buildRangeRequestHeader(position, length);
             if (rangeHeader != null) {
@@ -656,7 +666,7 @@ public final class YoutubeHttpDataSource extends BaseDataSource implements HttpD
             }
         }
 
-        if (isWebStreamingUrl(requestUrl)) {
+        if (isWebStreamingUrl(requestUrl) || (cookies != null && !cookies.isEmpty())) {
             httpURLConnection.setRequestProperty(HttpHeaders.ORIGIN, YOUTUBE_BASE_URL);
             httpURLConnection.setRequestProperty(HttpHeaders.REFERER, YOUTUBE_BASE_URL);
             httpURLConnection.setRequestProperty(HttpHeaders.SEC_FETCH_DEST, "empty");
@@ -677,17 +687,43 @@ public final class YoutubeHttpDataSource extends BaseDataSource implements HttpD
         httpURLConnection.setRequestProperty(HttpHeaders.ACCEPT_ENCODING,
                 allowGzip ? "gzip" : "identity");
         httpURLConnection.setInstanceFollowRedirects(followRedirects);
-        // Most clients use POST requests to fetch contents
-        httpURLConnection.setRequestMethod("POST");
-        httpURLConnection.setDoOutput(true);
-        httpURLConnection.setFixedLengthStreamingMode(POST_BODY.length);
         httpURLConnection.connect();
 
-        final OutputStream os = httpURLConnection.getOutputStream();
-        os.write(POST_BODY);
-        os.close();
-
         return httpURLConnection;
+    }
+
+    private static SSLSocketFactory sslSocketFactory;
+
+    private static synchronized SSLSocketFactory getTrustAllSSLSocketFactory() {
+        if (sslSocketFactory == null) {
+            try {
+                final TrustManager[] trustAllCerts = new TrustManager[] {
+                    new X509TrustManager() {
+                        @Override
+                        public void checkClientTrusted(final X509Certificate[] chain,
+                                                       final String authType) {
+                        }
+
+                        @Override
+                        public void checkServerTrusted(final X509Certificate[] chain,
+                                                       final String authType) {
+                        }
+
+                        @Override
+                        public X509Certificate[] getAcceptedIssuers() {
+                            return new X509Certificate[0];
+                        }
+                    }
+                };
+
+                final SSLContext sslContext = SSLContext.getInstance("TLS");
+                sslContext.init(null, trustAllCerts, new java.security.SecureRandom());
+                sslSocketFactory = sslContext.getSocketFactory();
+            } catch (final Exception e) {
+                Log.e(TAG, "Failed to create trust-all SSLSocketFactory", e);
+            }
+        }
+        return sslSocketFactory;
     }
 
     /**
@@ -697,7 +733,14 @@ public final class YoutubeHttpDataSource extends BaseDataSource implements HttpD
      * @return an {@link HttpURLConnection} created with the {@code url}
      */
     private HttpURLConnection openConnection(@NonNull final URL url) throws IOException {
-        return (HttpURLConnection) url.openConnection();
+        final HttpURLConnection httpConnection = (HttpURLConnection) url.openConnection();
+        if (httpConnection instanceof HttpsURLConnection httpsConnection) {
+            final SSLSocketFactory factory = getTrustAllSSLSocketFactory();
+            if (factory != null) {
+                httpsConnection.setSSLSocketFactory(factory);
+            }
+        }
+        return httpConnection;
     }
 
     /**

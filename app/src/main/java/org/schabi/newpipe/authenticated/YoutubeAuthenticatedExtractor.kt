@@ -1267,21 +1267,22 @@ object YoutubeAuthenticatedExtractor {
     }
 
     private fun extractVideoId(json: JSONObject): String? {
-        val directId = json.optString("contentId").takeIf { it.isNotEmpty() }
-            ?: json.optString("videoId").takeIf { it.isNotEmpty() }
+        val directId = json.optString("videoId").takeIf { it.isNotEmpty() }
+            ?: json.optString("contentId").takeIf { it.isNotEmpty() }
             ?: json.optString("entityId").takeIf { it.isNotEmpty() }
-        if (directId != null && directId.length == 11) return directId
+
+        if (directId != null && !directId.startsWith("FE") && !directId.startsWith("VL") &&
+            !directId.startsWith("lockup") && !directId.startsWith("history")
+        ) {
+            return directId
+        }
 
         val jsonStr = json.toString()
         val match = Regex(""""(?:videoId|addedVideoId|removedVideoId)":\s*"([a-zA-Z0-9_-]{11})"""").find(jsonStr)
             ?: Regex("""/watch\?v=([a-zA-Z0-9_-]{11})""").find(jsonStr)
             ?: Regex("""animationActivationTargetId":\s*"([a-zA-Z0-9_-]{11})"""").find(jsonStr)
 
-        if (match != null) {
-            return match.groupValues[1]
-        }
-
-        return directId.takeIf { !it.isNullOrEmpty() }
+        return match?.groupValues?.get(1) ?: directId?.takeIf { !it.startsWith("FE") && !it.startsWith("VL") }
     }
 
     private fun parseVideoRenderer(json: JSONObject): StreamInfoItem? {

@@ -167,26 +167,28 @@ public final class DownloaderImpl extends Downloader {
                 .url(url)
                 .addHeader("User-Agent", USER_AGENT);
 
-        final String cookies = getCookies(url);
-        if (!cookies.isEmpty()) {
-            requestBuilder.addHeader("Cookie", cookies);
-            if (url.contains(YOUTUBE_DOMAIN)) {
-                final String sapisidHash =
-                        org.schabi.newpipe.authenticated.YoutubeAuthenticatedExtractor
-                                .INSTANCE.getSapisidHash(cookies, "https://www.youtube.com");
-                if (sapisidHash != null && !sapisidHash.isEmpty()) {
-                    requestBuilder.addHeader("Authorization", sapisidHash);
-                    requestBuilder.addHeader("Origin", "https://www.youtube.com");
-                    requestBuilder.addHeader("X-Origin", "https://www.youtube.com");
-                }
-            }
-        }
-
         headers.forEach((headerName, headerValueList) -> {
             requestBuilder.removeHeader(headerName);
             headerValueList.forEach(headerValue ->
                     requestBuilder.addHeader(headerName, headerValue));
         });
+
+        final String cookies = getCookies(url);
+        if (!cookies.isEmpty()) {
+            if (requestBuilder.build().header("Cookie") == null) {
+                requestBuilder.addHeader("Cookie", cookies);
+            }
+            if (url.contains(YOUTUBE_DOMAIN)) {
+                final String sapisidHash =
+                        org.schabi.newpipe.authenticated.YoutubeAuthenticatedExtractor
+                                .INSTANCE.getSapisidHash(cookies, "https://www.youtube.com");
+                if (sapisidHash != null && !sapisidHash.isEmpty()) {
+                    requestBuilder.header("Authorization", sapisidHash);
+                    requestBuilder.header("Origin", "https://www.youtube.com");
+                    requestBuilder.header("X-Origin", "https://www.youtube.com");
+                }
+            }
+        }
 
         try (
                 okhttp3.Response response = client.newCall(requestBuilder.build()).execute()

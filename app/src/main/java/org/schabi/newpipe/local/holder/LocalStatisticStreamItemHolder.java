@@ -71,11 +71,24 @@ public class LocalStatisticStreamItemHolder extends LocalItemHolder {
 
     private String getStreamInfoDetailLine(final StreamStatisticsEntry entry,
                                            final DateTimeFormatter dateTimeFormatter) {
+        final String viewsStr;
+        if (entry.getStreamEntity().getViewCount() != null
+                && entry.getStreamEntity().getViewCount() >= 0) {
+            viewsStr = Localization.shortViewCount(itemBuilder.getContext(),
+                    entry.getStreamEntity().getViewCount());
+        } else {
+            viewsStr = Localization.shortViewCount(itemBuilder.getContext(),
+                    entry.getWatchCount());
+        }
+
+        final String dateStr = !android.text.TextUtils.isEmpty(
+                entry.getStreamEntity().getTextualUploadDate())
+                ? entry.getStreamEntity().getTextualUploadDate()
+                : dateTimeFormatter.format(entry.getLatestAccessDate());
+
         return Localization.concatenateStrings(
-                // watchCount
-                Localization.shortViewCount(itemBuilder.getContext(), entry.getWatchCount()),
-                dateTimeFormatter.format(entry.getLatestAccessDate()),
-                // serviceName
+                viewsStr,
+                dateStr,
                 ServiceHelper.getNameOfServiceById(entry.getStreamEntity().getServiceId()));
     }
 
