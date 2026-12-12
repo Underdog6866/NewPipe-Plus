@@ -170,6 +170,16 @@ public final class DownloaderImpl extends Downloader {
         final String cookies = getCookies(url);
         if (!cookies.isEmpty()) {
             requestBuilder.addHeader("Cookie", cookies);
+            if (url.contains(YOUTUBE_DOMAIN)) {
+                final String sapisidHash =
+                        org.schabi.newpipe.authenticated.YoutubeAuthenticatedExtractor
+                                .INSTANCE.getSapisidHash(cookies, "https://www.youtube.com");
+                if (sapisidHash != null && !sapisidHash.isEmpty()) {
+                    requestBuilder.addHeader("Authorization", sapisidHash);
+                    requestBuilder.addHeader("Origin", "https://www.youtube.com");
+                    requestBuilder.addHeader("X-Origin", "https://www.youtube.com");
+                }
+            }
         }
 
         headers.forEach((headerName, headerValueList) -> {

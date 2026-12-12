@@ -154,6 +154,83 @@ object YoutubeAuthenticatedExtractor {
     }
 
     /**
+     * Performs an authenticated, personalized YouTube search for the logged in account.
+     *
+     * @param query search query
+     * @param continuationToken optional continuation token for pagination
+     * @return a Single emitting [HomeFeedResult] containing items and continuation token.
+     */
+    @JvmStatic
+    @JvmOverloads
+    fun search(query: String, continuationToken: String? = null): Single<HomeFeedResult> {
+        return Single.fromCallable {
+            val cookies = AccountManager.getInstance().getYoutubeCookies()
+            val sapisidHash = if (!cookies.isNullOrEmpty()) getSapisidHash(cookies) else null
+            val url = "$INNERTUBE_URL/search?key=$API_KEY"
+
+            val bodyJson = JSONObject().apply {
+                put(
+                    "context",
+                    JSONObject().apply {
+                        put(
+                            "client",
+                            JSONObject().apply {
+                                put("clientName", "WEB")
+                                put("clientVersion", "2.20240101.00.00")
+                                put("hl", "en")
+                                put("gl", "US")
+                            }
+                        )
+                    }
+                )
+                if (!continuationToken.isNullOrEmpty()) {
+                    put("continuation", continuationToken)
+                } else {
+                    put("query", query)
+                }
+            }
+
+            val reqBuilder = Request.Builder()
+                .url(url)
+                .post(bodyJson.toString().toRequestBody(MEDIA_TYPE_JSON))
+                .addHeader("User-Agent", DownloaderImpl.USER_AGENT)
+                .addHeader("Origin", YOUTUBE_BASE_URL)
+                .addHeader("X-Origin", YOUTUBE_BASE_URL)
+                .addHeader("Referer", "$YOUTUBE_BASE_URL/results?search_query=$query")
+                .addHeader("X-Youtube-Client-Name", "1")
+                .addHeader("X-Youtube-Client-Version", "2.20240101.00.00")
+
+            if (!cookies.isNullOrEmpty()) {
+                reqBuilder.addHeader("Cookie", cookies)
+            }
+            if (!sapisidHash.isNullOrEmpty()) {
+                reqBuilder.addHeader("Authorization", sapisidHash)
+            }
+
+            val client = DownloaderImpl.getInstance().client
+            val response = client.newCall(reqBuilder.build()).execute()
+
+            if (!response.isSuccessful) {
+                val code = response.code
+                response.close()
+                throw IOException("YouTube API search error $code for query=$query")
+            }
+
+            val responseBody = response.body?.string() ?: ""
+            response.close()
+
+            val json = JSONObject(responseBody)
+            val items = mutableListOf<StreamInfoItem>()
+            parseVideoItemsRecursively(json, items)
+
+            val distinctItems = items.distinctBy { it.url }
+            val continuation = extractContinuationToken(json)
+
+            HomeFeedResult(distinctItems, continuation)
+        }.subscribeOn(Schedulers.io())
+    }
+
+    /**
      * Fetches the user's subscriptions feed.
      *
      * @return a Single that emits a list of [StreamInfoItem].

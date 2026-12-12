@@ -23,19 +23,27 @@ class YoutubeAuthActivity : AppCompatActivity() {
 
         webView = findViewById(R.id.webview_auth)
         setupWebView()
-        webView.loadUrl("https://accounts.google.com/ServiceLogin?service=youtube&continue=https%3A%2F%2Fwww.youtube.com%2Fsignin%3Fcontinue%3Dhttps%253A%252F%252Fwww.youtube.com%252F")
+        webView.loadUrl("https://www.youtube.com/signin")
     }
 
     private fun setupWebView() {
         val cookieManager = CookieManager.getInstance()
+        cookieManager.setAcceptCookie(true)
+        cookieManager.setAcceptThirdPartyCookies(webView, true)
+
+        val chromeUserAgent = "Mozilla/5.0 (Linux; Android 14; Pixel 8 Build/UD1A.230803.041) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Mobile Safari/537.36"
 
         webView.settings.apply {
             javaScriptEnabled = true
             domStorageEnabled = true
             databaseEnabled = true
+            useWideViewPort = true
+            loadWithOverviewMode = true
+            javaScriptCanOpenWindowsAutomatically = true
+            setSupportMultipleWindows(false)
             cacheMode = WebSettings.LOAD_DEFAULT
             mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
-            userAgentString = org.schabi.newpipe.DownloaderImpl.USER_AGENT
+            userAgentString = chromeUserAgent
         }
 
         webView.webViewClient = object : WebViewClient() {
